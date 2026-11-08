@@ -663,26 +663,45 @@ void ProcessUserCmd(CUserCmd *cmd)
 }
 
 #if ENABLE_VISUALS
+static settings::Boolean draw_fakes_lines{ "antiaim.draw-fakes.lines", "1" };
+static settings::Float draw_fakes_distance{ "antiaim.draw-fakes.distance", "64" };
+static settings::Rgba draw_fakes_real_color{ "antiaim.draw-fakes.real-color", "33ff33ff" };
+static settings::Rgba draw_fakes_fake_color{ "antiaim.draw-fakes.fake-color", "ff3333ff" };
+
+// Where the real and fake yaws point: REAL/FAKE markers on the ground around our feet, like a compass.
+// Only reads the yaws the last commands used. Pitch is left out, so a -89 fake pitch can't drag its
+// marker into the floor.
 static void DrawFakes()
 {
     if (!enable || !draw_fakes || CE_BAD(LOCAL_E) || !LOCAL_E->m_bAlivePlayer())
         return;
 
-    Vector origin = g_pLocalPlayer->v_Eye;
-    origin.z -= 8.0f;
+    const Vector origin = g_pLocalPlayer->v_Origin;
+    Vector origin_screen;
+    const bool origin_on_screen = draw::WorldToScreen(origin, origin_screen);
+    const float distance        = std::clamp(*draw_fakes_distance, 8.0f, 512.0f);
 
-    auto line = [&](float yaw, const rgba_t &clr, float length) {
-        Vector fwd;
-        AngleVectors2({ 0.0f, yaw, 0.0f }, &fwd);
-        Vector end = origin + fwd * length;
-        Vector a, b;
-        if (draw::WorldToScreen(origin, a) && draw::WorldToScreen(end, b))
-            draw::Line(a.x, a.y, b.x - a.x, b.y - a.y, clr, 2.0f);
+    auto marker = [&](float yaw, const rgba_t &color, const std::string &label)
+    {
+        Vector forward;
+        AngleVectors2({ 0.0f, yaw, 0.0f }, &forward);
+        Vector end_screen;
+        if (!draw::WorldToScreen(origin + forward * distance, end_screen))
+            return;
+        if (draw_fakes_lines && origin_on_screen)
+            draw::Line(origin_screen.x, origin_screen.y, end_screen.x - origin_screen.x, end_screen.y - origin_screen.y, color, 1.5f);
+        float width = 0.0f, height = 0.0f;
+        fonts::esp->stringSize(label, &width, &height);
+        const int x = int(end_screen.x - width / 2.0f), y = int(end_screen.y - height / 2.0f);
+        draw::String(x + 1, y + 1, rgba_t(0.0f, 0.0f, 0.0f, 0.7f), label.c_str(), *fonts::esp);
+        draw::String(x, y, color, label.c_str(), *fonts::esp);
     };
 
-    line(used_yaw, colors::green, 48.0f);
+    // Fake first, so the real marker wins when the two yaws are close: that's when knowing where the
+    // real one sits matters most
     if (yaw_fake)
-        line(used_fake_yaw, colors::red_s, 40.0f);
+        marker(used_fake_yaw, *draw_fakes_fake_color, "FAKE");
+    marker(used_yaw, *draw_fakes_real_color, "REAL");
 }
 #endif
 

@@ -39,6 +39,7 @@ static settings::Boolean enabled("nav.enabled", "false");
 static settings::Boolean draw("nav.draw", "false");
 static settings::Boolean look{ "nav.look-at-path", "false" };
 static settings::Boolean look_legit{ "nav.look-at-path-legit", "false" };
+static settings::Boolean look_silent{ "nav.look-at-path-silent", "false" };
 static settings::Boolean draw_debug_areas("nav.draw.debug-areas", "false");
 static settings::Boolean log_pathing{ "nav.log", "false" };
 static settings::Int stuck_time{ "nav.stuck-time", "400" };
@@ -1312,8 +1313,29 @@ static void followCrumbs()
         return;
     }*/
 
+    if (look_silent && !hacks::shared::aimbot::isAiming())
+    {
+        static Vector silent_angles{};
+        static int last_tick = 0;
+        // Start from where the camera points when the look (re)starts
+        if (g_GlobalVars->tickcount - last_tick > 2)
+            silent_angles = current_user_cmd->viewangles;
+        last_tick = g_GlobalVars->tickcount;
+
+        const Vector target = GetAimAtAngles(g_pLocalPlayer->v_Eye, { crumbs[0].vec.x, crumbs[0].vec.y, g_pLocalPlayer->v_Eye.z });
+        Vector delta        = target - silent_angles;
+        while (delta.y > 180.0f)
+            delta.y -= 360.0f;
+        while (delta.y < -180.0f)
+            delta.y += 360.0f;
+        silent_angles += delta / float(std::max(1, *aim_speed));
+        fClampAngle(silent_angles);
+
+        current_user_cmd->viewangles     = silent_angles;
+        g_pLocalPlayer->bUseSilentAngles = true;
+    }
     // Look at path
-    if (look && !hacks::shared::aimbot::isAiming())
+    else if (look && !hacks::shared::aimbot::isAiming())
     {
         Vector next{ crumbs[0].vec.x, crumbs[0].vec.y, g_pLocalPlayer->v_Eye.z };
         next = GetAimAtAngles(g_pLocalPlayer->v_Eye, next);

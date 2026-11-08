@@ -2,7 +2,11 @@
     <Box padding="12 6 6 6" width="content" height="content" name="Anti-aim">
         <List width="168">
             <AutoVariable width="fill" target="antiaim.enable" label="Enable"/>
-            <AutoVariable width="fill" target="antiaim.draw-fakes" label="Draw fakes"/>
+            <AutoVariable width="fill" target="antiaim.draw-fakes" label="Real/fake indicator" tooltip="Show where your real and fake yaws point, as REAL/FAKE markers around your feet."/>
+            <AutoVariable width="fill" target="antiaim.draw-fakes.lines" label="Indicator lines"/>
+            <AutoVariable width="fill" target="antiaim.draw-fakes.distance" label="Indicator distance" min="8" max="512" step="1"/>
+            <AutoVariable width="fill" target="antiaim.draw-fakes.real-color" label="Real color"/>
+            <AutoVariable width="fill" target="antiaim.draw-fakes.fake-color" label="Fake color"/>
             <AutoVariable width="fill" target="antiaim.no-clamp" label="No clamping" tooltip="Don't clamp angles (keep pitch within ±89° and yaw within ±180°)."/>
             <AutoVariable width="fill" target="misc.fakelag" label="Fakelag" min="0" max="22"/>
             <AutoVariable width="fill" target="misc.fakelag-midair-only" label="Fakelag midair only"/>

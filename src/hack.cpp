@@ -458,9 +458,62 @@ void hack::Hook()
     // FIXME [MP]
     logging::Info("Hooked!");
 }
+static const char *const banner_lines[] = {
+    R"(                        888                888888                     888)",
+    R"(                        888                888888                     888)",
+    R"(                        888                888888                     888)",
+    R"(88888b.  8888b. .d8888b 888888 .d88b.  .d8888888888b.  .d88b.  .d88b. 888  888)",
+    R"(888 "88b    "88b88K     888   d8P  Y8bd88" 888888 "88bd88""88bd88""88b888 .88P)",
+    R"(888  888.d888888"Y8888b.888   88888888888  888888  888888  888888  888888888K)",
+    R"(888 d88P888  888     X88Y88b. Y8b.    Y88b 888888  888Y88..88PY88..88P888 "88b)",
+    R"(88888P" "Y888888 88888P' "Y888 "Y8888  "Y88888888  888 "Y88P"  "Y88P" 888  888)",
+    R"(888)",
+    R"(888)",
+    R"(888)",
+};
+
+// The log copy. logging::File, not Info: the console gets its own copy from PrintBannerConsole, and
+// Info would print a second one there whenever hack.log-console is on.
+static void PrintBannerLog()
+{
+    for (const char *line : banner_lines)
+        logging::File("%s", line);
+    logging::File("%s", hack::GetVersion().c_str());
+    logging::File("%s", hack::GetType().c_str());
+}
+
+static void PrintBannerConsole()
+{
+    EC::Register(
+        EC::Paint,
+        []()
+        {
+            // Frames since the clear was queued; -1 once the banner has been printed
+            static int frames = 0;
+            if (frames < 0)
+                return;
+            if (!g_IEngine || !g_ICvar)
+                return;
+            if (frames == 0)
+                g_IEngine->ClientCmd_Unrestricted("clear");
+            // A couple of frames of slack, so the clear has certainly been executed by now
+            if (++frames < 4)
+                return;
+            frames = -1;
+
+            const Color color{ 205, 49, 49, 255 };
+            for (const char *line : banner_lines)
+                g_ICvar->ConsoleColorPrintf(color, "%s\n", line);
+            g_ICvar->ConsoleColorPrintf(color, "%s\n", hack::GetVersion().c_str());
+            g_ICvar->ConsoleColorPrintf(color, "%s\n", hack::GetType().c_str());
+        },
+        // Never unregistered: EC::run iterates the callback list, and Unregister erases from it
+        "banner_console");
+}
 
 void hack::Initialize()
 {
+    PrintBannerLog();
 #if ENABLE_LOGGING
     struct sigaction sa{};
     sa.sa_sigaction = &critical_error_handler;
@@ -523,6 +576,7 @@ free(logname);*/
     logging::Info("Early Initializer stack done");
     sharedobj::LoadAllSharedObjects();
     CreateInterfaces();
+    PrintBannerConsole();
     InitClassTable();
     EC::Register(EC::LevelInit, InitClassTable, "classinfo_levelinit", EC::very_early);
     EC::Register(EC::FirstCM, InitClassTable, "classinfo_firstcm", EC::very_early);

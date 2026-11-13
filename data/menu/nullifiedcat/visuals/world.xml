@@ -50,6 +50,7 @@
             <AutoVariable width="fill" target="visual.night-mode.world-color" label="Nightmode color (world)"/>
             <AutoVariable width="fill" target="visual.night-mode.skybox-color" label="Nightmode color (skybox)"/>
             <AutoVariable width="fill" target="explosionspheres.enabled" label="Draw explosion spheres" tooltip="Show explosion radius of Stickybombs."/>
+            <AutoVariable width="fill" target="explosionspheres.teammates" label="Include own/team stickies" tooltip="Also draw the radius of your own and your teammates' stickybombs, not just enemy ones."/>
             <LabeledObject width="fill" label="Ragdoll override">
                 <Select target="visual.ragdoll-mode">
                     <Option name="Auto" value="0"/>

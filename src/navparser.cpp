@@ -1779,9 +1779,10 @@ void Draw()
         {
             if (i < crumb_snapshot.size() - 1)
             {
+                draw::Rectangle(start_screen.x - 1.0f, start_screen.y - 1.0f, 5.0f, 5.0f, colors::white);
                 Vector end_pos = crumb_snapshot[i + 1];
                 if (draw::WorldToScreen(end_pos, end_screen))
-                    draw::Line(start_screen.x, start_screen.y, end_screen.x - start_screen.x, end_screen.y - start_screen.y, colors::white, 2.0f);
+                    draw::Line(start_screen.x, start_screen.y, end_screen.x - start_screen.x, end_screen.y - start_screen.y, colors::white, 1.0f);
             }
         }
     }

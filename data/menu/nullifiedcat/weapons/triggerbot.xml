@@ -109,4 +109,10 @@
             <AutoVariable width="fill" target="auto-deadringer.health" label="Trigger at health"/>
         </List>
     </Box>
+    <Box padding="12 6 6 6" width="content" height="content" name="Auto focus" x="410">
+        <List width="150">
+            <AutoVariable width="fill" target="auto-focus.enable" label="Enable auto focus" tooltip="Hitman's Heatmaker only. Activates Focus as soon as the meter fills, by pressing reload the way the game expects. Does nothing on any other rifle."/>
+            <AutoVariable width="fill" target="auto-focus.zoomed-only" label="Only when scoped" tooltip="Wait until you are scoped in before spending the meter. Focus drains on a timer once started, so firing it the moment it fills wastes it when there is nobody to shoot."/>
+        </List>
+    </Box>
 </Tab>

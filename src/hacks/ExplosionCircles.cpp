@@ -20,6 +20,8 @@
 namespace hacks::tf2::explosioncircles
 {
 static settings::Boolean enabled("explosionspheres.enabled", "false");
+// Your own trap is the one you most want the radius of, and m_bEnemy() alone hid it
+static settings::Boolean teammates("explosionspheres.teammates", "true");
 
 // too lazy to make my own http://www.cplusplus.com/forum/general/65476/
 void draw_sphere(Vector center, double r, std::vector<Vector> &spherePoints)
@@ -57,7 +59,14 @@ void draw()
     Vector screen;
     for (auto const &ent : entity_cache::valid_ents)
     {
-        if (!ent->m_bEnemy())
+        // The cache is built in CreateMove, but this runs at present time - and the projectiles it
+        // looks for are exactly the ones that disappear mid-frame, when they explode. Once the
+        // engine drops the entity, InternalEntity() returns null, while m_iClassID() keeps
+        // answering "pipebomb" from its cached copy, so the class check below passes and the raw
+        // CE_INT/CE_FLOAT reads then dereference null. Nothing after this point is safe without it.
+        if (CE_BAD(ent))
+            continue;
+        if (!teammates && !ent->m_bEnemy())
             continue;
         if (ent->m_iClassID() != CL_CLASS(CTFGrenadePipebombProjectile))
             continue;

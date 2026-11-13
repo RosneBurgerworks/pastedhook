@@ -113,15 +113,18 @@ static GlBindFramebufferFn gl_bind_framebuffer()
     return fn;
 }
 
-static Uint64 g_Time                                      = 0;
-static bool g_MousePressed[3]                             = { false, false, false };
-static SDL_Cursor *g_MouseCursors[ImGuiMouseCursor_COUNT] = { 0 };
-static char *g_ClipboardTextData                          = NULL;
+static Uint64 g_Time = 0;
 
 static void ImGui_ImplGL_Render(ImDrawData *draw_data);
 
 void ImGui_Impl_Render(ImDrawData *draw_data)
 {
+    // The atlas rasterizes glyphs as they are first drawn, so a frame can be the first to need a
+    // texture that does not exist on the GPU yet. Honour those requests before anything samples one.
+    if (draw_data && draw_data->Textures)
+        for (ImTextureData *tex : *draw_data->Textures)
+            if (tex->Status != ImTextureStatus_OK)
+                ImGui_Impl_UpdateTexture(tex);
     if (overlay::api() == overlay::Api::DX9)
         ImGui_ImplDX9_Render(draw_data);
     else
@@ -334,14 +337,14 @@ static void ImGui_ImplGL_Render(ImDrawData *draw_data)
     }
 
     // Render command lists
-    for (int n = 0; n < draw_data->CmdListsCount; n++)
+    for (int n = 0; n < draw_data->CmdLists.Size; n++)
     {
         const ImDrawList *cmd_list   = draw_data->CmdLists[n];
         const ImDrawVert *vtx_buffer = cmd_list->VtxBuffer.Data;
         const ImDrawIdx *idx_buffer  = cmd_list->IdxBuffer.Data;
-        glVertexPointer(2, GL_FLOAT, sizeof(ImDrawVert), (const GLvoid *) ((const char *) vtx_buffer + IM_OFFSETOF(ImDrawVert, pos)));
-        glTexCoordPointer(2, GL_FLOAT, sizeof(ImDrawVert), (const GLvoid *) ((const char *) vtx_buffer + IM_OFFSETOF(ImDrawVert, uv)));
-        glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(ImDrawVert), (const GLvoid *) ((const char *) vtx_buffer + IM_OFFSETOF(ImDrawVert, col)));
+        glVertexPointer(2, GL_FLOAT, sizeof(ImDrawVert), (const GLvoid *) ((const char *) vtx_buffer + offsetof(ImDrawVert, pos)));
+        glTexCoordPointer(2, GL_FLOAT, sizeof(ImDrawVert), (const GLvoid *) ((const char *) vtx_buffer + offsetof(ImDrawVert, uv)));
+        glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(ImDrawVert), (const GLvoid *) ((const char *) vtx_buffer + offsetof(ImDrawVert, col)));
 
         for (int cmd_i = 0; cmd_i < cmd_list->CmdBuffer.Size; cmd_i++)
         {
@@ -366,7 +369,7 @@ static void ImGui_ImplGL_Render(ImDrawData *draw_data)
                     glScissor((int) clip_rect.x, (int) (fb_height - clip_rect.w), (int) (clip_rect.z - clip_rect.x), (int) (clip_rect.w - clip_rect.y));
 
                     // Bind texture, Draw
-                    glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t) pcmd->TextureId);
+                    glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t) pcmd->GetTexID());
                     glDrawElements(GL_TRIANGLES, (GLsizei) pcmd->ElemCount, sizeof(ImDrawIdx) == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, idx_buffer);
                 }
             }
@@ -415,217 +418,107 @@ static void ImGui_ImplGL_Render(ImDrawData *draw_data)
         use_program((GLuint) last_program);
 }
 
-static const char *ImGui_ImplSdl_GetClipboardText(void *)
+// Since 1.92 the font atlas is dynamic: ImGui rasterizes glyphs when they are first drawn and asks
+// the renderer to create, grow or drop the textures that hold them.
+static void ImGui_ImplGL_UpdateTexture(ImTextureData *tex)
 {
-    if (g_ClipboardTextData)
-        SDL_free(g_ClipboardTextData);
-    g_ClipboardTextData = SDL_GetClipboardText();
-    return g_ClipboardTextData;
+    GLint last_texture = 0, last_unpack_row = 0, last_unpack_alignment = 0, last_unpack_buffer = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &last_unpack_row);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &last_unpack_alignment);
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &last_unpack_buffer);
+    auto bind_buffer = gl_bind_buffer();
+    if (bind_buffer && last_unpack_buffer)
+        bind_buffer(GL_PIXEL_UNPACK_BUFFER, 0);
+
+    if (tex->Status == ImTextureStatus_WantCreate)
+    {
+        GLuint name = 0;
+        glGenTextures(1, &name);
+        glBindTexture(GL_TEXTURE_2D, name);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex->Width, tex->Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex->GetPixels());
+        if (auto err = glGetError())
+            logging::Info("imgui: atlas create %dx%d glerr=%u", tex->Width, tex->Height, (unsigned) err);
+        tex->SetTexID((ImTextureID)(intptr_t) name);
+        tex->SetStatus(ImTextureStatus_OK);
+    }
+    else if (tex->Status == ImTextureStatus_WantUpdates)
+    {
+        // Only the rectangles ImGui just rasterized into, not the whole atlas
+        glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t) tex->TexID);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, tex->Width);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        for (const ImTextureRect &r : tex->Updates)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, tex->GetPixelsAt(r.x, r.y));
+        tex->SetStatus(ImTextureStatus_OK);
+    }
+    else if (tex->Status == ImTextureStatus_WantDestroy)
+    {
+        GLuint name = (GLuint)(intptr_t) tex->TexID;
+        glDeleteTextures(1, &name);
+        tex->SetTexID(ImTextureID_Invalid);
+        tex->SetStatus(ImTextureStatus_Destroyed);
+    }
+
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, last_unpack_row);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, last_unpack_alignment);
+    if (bind_buffer && last_unpack_buffer)
+        bind_buffer(GL_PIXEL_UNPACK_BUFFER, (GLuint) last_unpack_buffer);
+    glBindTexture(GL_TEXTURE_2D, (GLuint) last_texture);
 }
 
-static void ImGui_ImplSdl_SetClipboardText(void *, const char *text)
+void ImGui_Impl_UpdateTexture(ImTextureData *tex)
 {
-    SDL_SetClipboardText(text);
+    if (!tex)
+        return;
+    if (overlay::api() == overlay::Api::DX9)
+        ImGui_ImplDX9_UpdateTexture(tex);
+    else
+        ImGui_ImplGL_UpdateTexture(tex);
 }
 
-bool ImGui_ImplSdl_ProcessEvent(SDL_Event *event)
-{
-    ImGuiIO &io = ImGui::GetIO();
-    switch (event->type)
-    {
-    case SDL_MOUSEWHEEL:
-    {
-        if (event->wheel.x > 0)
-            io.MouseWheelH += 1;
-        if (event->wheel.x < 0)
-            io.MouseWheelH -= 1;
-        if (event->wheel.y > 0)
-            io.MouseWheel += 1;
-        if (event->wheel.y < 0)
-            io.MouseWheel -= 1;
-        return true;
-    }
-    case SDL_MOUSEBUTTONDOWN:
-    {
-        if (event->button.button == SDL_BUTTON_LEFT)
-            g_MousePressed[0] = true;
-        if (event->button.button == SDL_BUTTON_RIGHT)
-            g_MousePressed[1] = true;
-        if (event->button.button == SDL_BUTTON_MIDDLE)
-            g_MousePressed[2] = true;
-        return true;
-    }
-    case SDL_TEXTINPUT:
-    {
-        io.AddInputCharactersUTF8(event->text.text);
-        return true;
-    }
-    case SDL_KEYDOWN:
-    case SDL_KEYUP:
-    {
-        int key = event->key.keysym.scancode;
-        IM_ASSERT(key >= 0 && key < IM_ARRAYSIZE(io.KeysDown));
-        io.KeysDown[key] = (event->type == SDL_KEYDOWN);
-        io.KeyShift      = ((SDL_GetModState() & KMOD_SHIFT) != 0);
-        io.KeyCtrl       = ((SDL_GetModState() & KMOD_CTRL) != 0);
-        io.KeyAlt        = ((SDL_GetModState() & KMOD_ALT) != 0);
-        io.KeySuper      = ((SDL_GetModState() & KMOD_GUI) != 0);
-        return true;
-    }
-    }
-    return false;
-}
-
-bool ImGui_Impl_CreateFontsTexture(ImFontAtlas *font)
-{
-    unsigned char *pixels;
-    int width, height;
-    font->GetTexDataAsRGBA32(&pixels, &width,
-                             &height); // Load as RGBA 32-bits (75% of the memory is wasted, but
-                                       // default font is so small) because it is more likely to be
-                                       // compatible with user's existing shaders. If your
-                                       // ImTextureId represent a higher-level concept than just a GL
-                                       // texture id, consider calling GetTexDataAsAlpha8() instead
-                                       // to save on GPU memory.
-
-    // Upload texture to graphics system and store our identifier
-    font->TexID = ImGui_Impl_CreateTexture(pixels, width, height, true);
-    logging::Info("imgui: font texture id=%p %dx%d", font->TexID, width, height);
-    return font->TexID != nullptr;
-}
-
-void ImGui_Impl_DestroyFontsTexture(ImFontAtlas *font)
-{
-    if (font)
-    {
-        ImGui_Impl_DestroyTexture(font->TexID);
-        font->TexID = 0;
-    }
-}
 bool ImGui_ImplSdl_Init()
 {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
-    io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors; // We can honor GetMouseCursor() values (optional)
-    io.BackendFlags |= ImGuiBackendFlags_HasSetMousePos;  // We can honor io.WantSetMousePos requests (optional, rarely used)
+    // No ImGui windows or widgets are ever drawn: the menu is zerokernel and everything else is raw
+    // draw lists built by imrenderer. So no input is fed in, and there is no state worth saving.
+    io.IniFilename         = nullptr;
     io.BackendPlatformName = "SDL";
     io.BackendRendererName = overlay::api() == overlay::Api::DX9 ? "DX9" : "GL";
-
-    // Keyboard mapping. ImGui will use those indices to peek into the io.KeysDown[] array.
-    io.KeyMap[ImGuiKey_Tab]        = SDL_SCANCODE_TAB;
-    io.KeyMap[ImGuiKey_LeftArrow]  = SDL_SCANCODE_LEFT;
-    io.KeyMap[ImGuiKey_RightArrow] = SDL_SCANCODE_RIGHT;
-    io.KeyMap[ImGuiKey_UpArrow]    = SDL_SCANCODE_UP;
-    io.KeyMap[ImGuiKey_DownArrow]  = SDL_SCANCODE_DOWN;
-    io.KeyMap[ImGuiKey_PageUp]     = SDL_SCANCODE_PAGEUP;
-    io.KeyMap[ImGuiKey_PageDown]   = SDL_SCANCODE_PAGEDOWN;
-    io.KeyMap[ImGuiKey_Home]       = SDL_SCANCODE_HOME;
-    io.KeyMap[ImGuiKey_End]        = SDL_SCANCODE_END;
-    io.KeyMap[ImGuiKey_Insert]     = SDL_SCANCODE_INSERT;
-    io.KeyMap[ImGuiKey_Delete]     = SDL_SCANCODE_DELETE;
-    io.KeyMap[ImGuiKey_Backspace]  = SDL_SCANCODE_BACKSPACE;
-    io.KeyMap[ImGuiKey_Space]      = SDL_SCANCODE_SPACE;
-    io.KeyMap[ImGuiKey_Enter]      = SDL_SCANCODE_RETURN;
-    io.KeyMap[ImGuiKey_Escape]     = SDL_SCANCODE_ESCAPE;
-    io.KeyMap[ImGuiKey_A]          = SDL_SCANCODE_A;
-    io.KeyMap[ImGuiKey_C]          = SDL_SCANCODE_C;
-    io.KeyMap[ImGuiKey_V]          = SDL_SCANCODE_V;
-    io.KeyMap[ImGuiKey_X]          = SDL_SCANCODE_X;
-    io.KeyMap[ImGuiKey_Y]          = SDL_SCANCODE_Y;
-    io.KeyMap[ImGuiKey_Z]          = SDL_SCANCODE_Z;
-
-    io.SetClipboardTextFn = ImGui_ImplSdl_SetClipboardText;
-    io.GetClipboardTextFn = ImGui_ImplSdl_GetClipboardText;
-    io.ClipboardUserData  = NULL;
-
-    (void) g_MouseCursors;
-
+    // Both renderers implement ImGui_Impl_UpdateTexture, which is what lets the atlas grow on demand
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    // FreeType rather than stb_truetype: better hinting at the sizes the ESP text is drawn at
+    io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader());
     {
         const std::string font_path = paths::getDataPath("/fonts/tf2build.ttf");
         struct stat st{};
         if (stat(font_path.c_str(), &st) == 0)
-            io.Fonts->AddFontFromFileTTF(font_path.c_str(), 13, NULL, io.Fonts->GetGlyphRangesDefault());
+            io.Fonts->AddFontFromFileTTF(font_path.c_str(), 13.0f);
         else
             logging::Info("imgui: missing font %s, using default atlas", font_path.c_str());
     }
-    logging::Info("imgui: building font atlas");
-    ImGuiFreeType::BuildFontAtlas(io.Fonts, 0x0);
-    logging::Info("imgui: uploading font texture");
-    ImGui_Impl_CreateFontsTexture(io.Fonts);
-    logging::Info("imgui: font texture ready");
-
-    ImGuiStyle *style = &ImGui::GetStyle();
-
-    style->WindowPadding  = ImVec2(15, 15);
-    style->WindowRounding = 1.0f;
-
-    style->FramePadding  = ImVec2(5, 5);
-    style->FrameRounding = 1.0f;
-
-    style->ItemSpacing       = ImVec2(12, 8);
-    style->ItemInnerSpacing  = ImVec2(6, 6);
-    style->IndentSpacing     = 25.0f;
-    style->ScrollbarSize     = 15.0f;
-    style->ScrollbarRounding = 1.0f;
-
-    style->GrabMinSize  = 5.0f;
-    style->GrabRounding = 1.0f;
-
-    style->Colors[ImGuiCol_Text]                 = ImVec4(0.80f, 0.80f, 0.83f, 1.00f);
-    style->Colors[ImGuiCol_TextDisabled]         = ImVec4(0.24f, 0.23f, 0.29f, 1.00f);
-    style->Colors[ImGuiCol_WindowBg]             = ImVec4(0.06f, 0.05f, 0.07f, 1.00f);
-    style->Colors[ImGuiCol_ChildWindowBg]        = ImVec4(0.06f, 0.05f, 0.07f, 1.00f);
-    style->Colors[ImGuiCol_PopupBg]              = ImVec4(0.07f, 0.07f, 0.09f, 1.00f);
-    style->Colors[ImGuiCol_Border]               = ImVec4(0.80f, 0.80f, 0.83f, 0.00f);
-    style->Colors[ImGuiCol_BorderShadow]         = ImVec4(0.92f, 0.91f, 0.88f, 0.00f);
-    style->Colors[ImGuiCol_FrameBg]              = ImVec4(0.10f, 0.09f, 0.12f, 1.00f);
-    style->Colors[ImGuiCol_FrameBgHovered]       = ImVec4(0.24f, 0.23f, 0.29f, 1.00f);
-    style->Colors[ImGuiCol_FrameBgActive]        = ImVec4(0.56f, 0.56f, 0.58f, 1.00f);
-    style->Colors[ImGuiCol_TitleBg]              = ImVec4(0.10f, 0.09f, 0.12f, 1.00f);
-    style->Colors[ImGuiCol_TitleBgCollapsed]     = ImVec4(1.00f, 0.98f, 0.95f, 0.75f);
-    style->Colors[ImGuiCol_TitleBgActive]        = ImVec4(0.07f, 0.07f, 0.09f, 1.00f);
-    style->Colors[ImGuiCol_MenuBarBg]            = ImVec4(0.10f, 0.09f, 0.12f, 1.00f);
-    style->Colors[ImGuiCol_ScrollbarBg]          = ImVec4(0.10f, 0.09f, 0.12f, 1.00f);
-    style->Colors[ImGuiCol_ScrollbarGrab]        = ImVec4(0.80f, 0.80f, 0.83f, 0.31f);
-    style->Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.56f, 0.56f, 0.58f, 1.00f);
-    style->Colors[ImGuiCol_ScrollbarGrabActive]  = ImVec4(0.06f, 0.05f, 0.07f, 1.00f);
-    style->Colors[ImGuiCol_CheckMark]            = ImVec4(0.80f, 0.80f, 0.83f, 0.31f);
-    style->Colors[ImGuiCol_SliderGrab]           = ImVec4(0.80f, 0.80f, 0.83f, 0.31f);
-    style->Colors[ImGuiCol_SliderGrabActive]     = ImVec4(0.06f, 0.05f, 0.07f, 1.00f);
-    style->Colors[ImGuiCol_Button]               = ImVec4(0.10f, 0.09f, 0.12f, 1.00f);
-    style->Colors[ImGuiCol_ButtonHovered]        = ImVec4(0.24f, 0.23f, 0.29f, 1.00f);
-    style->Colors[ImGuiCol_ButtonActive]         = ImVec4(0.56f, 0.56f, 0.58f, 1.00f);
-    style->Colors[ImGuiCol_Header]               = ImVec4(0.10f, 0.09f, 0.12f, 1.00f);
-    style->Colors[ImGuiCol_HeaderHovered]        = ImVec4(0.56f, 0.56f, 0.58f, 1.00f);
-    style->Colors[ImGuiCol_HeaderActive]         = ImVec4(0.06f, 0.05f, 0.07f, 1.00f);
-    style->Colors[ImGuiCol_Column]               = ImVec4(0.56f, 0.56f, 0.58f, 1.00f);
-    style->Colors[ImGuiCol_ColumnHovered]        = ImVec4(0.24f, 0.23f, 0.29f, 1.00f);
-    style->Colors[ImGuiCol_ColumnActive]         = ImVec4(0.56f, 0.56f, 0.58f, 1.00f);
-    style->Colors[ImGuiCol_ResizeGrip]           = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-    style->Colors[ImGuiCol_ResizeGripHovered]    = ImVec4(0.56f, 0.56f, 0.58f, 1.00f);
-    style->Colors[ImGuiCol_ResizeGripActive]     = ImVec4(0.06f, 0.05f, 0.07f, 1.00f);
-    style->Colors[ImGuiCol_PlotLines]            = ImVec4(0.40f, 0.39f, 0.38f, 0.63f);
-    style->Colors[ImGuiCol_PlotLinesHovered]     = ImVec4(0.25f, 1.00f, 0.00f, 1.00f);
-    style->Colors[ImGuiCol_PlotHistogram]        = ImVec4(0.40f, 0.39f, 0.38f, 0.63f);
-    style->Colors[ImGuiCol_PlotHistogramHovered] = ImVec4(0.25f, 1.00f, 0.00f, 1.00f);
-    style->Colors[ImGuiCol_TextSelectedBg]       = ImVec4(0.25f, 1.00f, 0.00f, 0.43f);
-    style->Colors[ImGuiCol_ModalWindowDarkening] = ImVec4(1.00f, 0.98f, 0.95f, 0.73f);
-    style->Colors[ImGuiCol_Separator]            = ImVec4(0.16f, 0.14f, 0.19f, 1.00f);
-
     return true;
 }
 
+// Nothing calls this today. If that changes, imrenderer's draw lists have to be destroyed first:
+// they are registered with the context's shared draw data, whose destructor asserts that the list
+// is empty, and they would be left pointing at freed memory.
 void ImGui_ImplSdl_Shutdown()
 {
-    ImGui_Impl_DestroyFontsTexture(ImGui::GetIO().Fonts);
     ImGui::DestroyContext();
 }
 
 void ImGui_ImplSdl_NewFrame(SDL_Window *window)
 {
-    ImGuiIO &io = ImGui::GetIO(); // Setup display size (every frame to accommodate for window resizing)
-    int w, h;
-    int display_w, display_h;
+    ImGuiIO &io = ImGui::GetIO();
+
+    // Display size, every frame, so a resize is picked up
+    int w = 0, h = 0, display_w = 0, display_h = 0;
     SDL_GetWindowSize(window, &w, &h);
     if (overlay::api() == overlay::Api::DX9)
     {
@@ -642,45 +535,11 @@ void ImGui_ImplSdl_NewFrame(SDL_Window *window)
     io.DisplaySize             = ImVec2((float) w, (float) h);
     io.DisplayFramebufferScale = ImVec2(w > 0 ? ((float) display_w / w) : 0, h > 0 ? ((float) display_h / h) : 0);
 
-    // Setup time step (we don't use SDL_GetTicks() because it is using millisecond resolution)
+    // Performance counter rather than SDL_GetTicks, which only has millisecond resolution
     static Uint64 frequency = SDL_GetPerformanceFrequency();
     Uint64 current_time     = SDL_GetPerformanceCounter();
     io.DeltaTime            = g_Time > 0 ? (float) ((double) (current_time - g_Time) / frequency) : (float) (1.0f / 60.0f);
     g_Time                  = current_time;
-
-    // Set OS mouse position if requested (rarely used, only when ImGuiConfigFlags_NavEnableSetMousePos is
-    // enabled by user)
-    if (io.WantSetMousePos)
-        SDL_WarpMouseInWindow(window, (int) io.MousePos.x, (int) io.MousePos.y);
-    else
-        io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
-
-    int mx, my;
-    Uint32 mouse_buttons = SDL_GetMouseState(&mx, &my);
-    io.MouseDown[0]      = g_MousePressed[0] || (mouse_buttons & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0; // If a mouse press event came, always pass it as "mouse held this frame",
-                                                                                                    // so we don't miss click-release events that are shorter than 1 frame.
-    io.MouseDown[1]   = g_MousePressed[1] || (mouse_buttons & SDL_BUTTON(SDL_BUTTON_RIGHT)) != 0;
-    io.MouseDown[2]   = g_MousePressed[2] || (mouse_buttons & SDL_BUTTON(SDL_BUTTON_MIDDLE)) != 0;
-    g_MousePressed[0] = g_MousePressed[1] = g_MousePressed[2] = false;
-
-    if (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)
-        io.MousePos = ImVec2((float) mx, (float) my);
-
-    if (io.ConfigFlags & ImGuiConfigFlags_NoMouseCursorChange)
-        return;
-
-    /*ImGuiMouseCursor imgui_cursor = ImGui::GetMouseCursor();
-    if (io.MouseDrawCursor || imgui_cursor == ImGuiMouseCursor_None)
-    {
-        // Hide OS mouse cursor if imgui is drawing it or if it wants no cursor
-        SDL_ShowCursor(SDL_FALSE);
-    }
-    else
-    {
-        // Show OS mouse cursor
-        SDL_SetCursor(g_MouseCursors[imgui_cursor] ? g_MouseCursors[imgui_cursor] : g_MouseCursors[ImGuiMouseCursor_Arrow]);
-        SDL_ShowCursor(SDL_TRUE);
-    }*/
 
     ImGui::NewFrame();
 }

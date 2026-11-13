@@ -63,6 +63,8 @@ void InitStrings();
 void ResetStrings();
 void AddCenterString(const std::string &string, const rgba_t &color = colors::white);
 void AddSideString(const std::string &string, const rgba_t &color = colors::white);
+// Push the top-left side strings down, below something drawn in that corner (resets every frame)
+void SetSideStringsTop(int y);
 void DrawStrings();
 
 std::string ShrinkString(std::string data, int max_x, fonts::font &font);

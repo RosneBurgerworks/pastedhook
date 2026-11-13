@@ -222,6 +222,8 @@ public:
     lazy_netvar m_hHealingTarget{ "DT_WeaponMedigun", "m_hHealingTarget" };
     lazy_netvar m_flChargeLevel{ "DT_WeaponMedigun", "NonLocalTFWeaponMedigunData", "m_flChargeLevel" };
     lazy_netvar m_flChargeMeter{ "DT_TFPlayer", "m_Shared", "m_flChargeMeter" };
+    lazy_netvar m_flRageMeter{ "DT_TFPlayer", "m_Shared", "tfsharedlocaldata", "m_flRageMeter" };
+    lazy_netvar m_bRageDraining{ "DT_TFPlayer", "m_Shared", "tfsharedlocaldata", "m_bRageDraining" };
 
     lazy_netvar m_nCurrency{ "DT_TFPlayer", "m_nCurrency" };
     lazy_netvar m_bUsingActionSlot{ "DT_TFPlayer", "m_bUsingActionSlot" };

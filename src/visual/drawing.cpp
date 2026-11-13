@@ -46,10 +46,19 @@ void InitStrings()
     ResetStrings();
 }
 
+// Where the side strings start; moved down when something else claims the top-left corner
+static int side_strings_top = 8;
+
+void SetSideStringsTop(int y)
+{
+    side_strings_top = y;
+}
+
 void ResetStrings()
 {
     side_strings_count   = 0;
     center_strings_count = 0;
+    side_strings_top     = 8;
 }
 
 void AddSideString(const std::string &string, const rgba_t &color)
@@ -63,7 +72,7 @@ void AddSideString(const std::string &string, const rgba_t &color)
 
 void DrawStrings()
 {
-    int y{ 8 };
+    int y{ side_strings_top };
 
     for (size_t i = 0; i < side_strings_count; ++i)
     {

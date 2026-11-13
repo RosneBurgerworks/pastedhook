@@ -14,30 +14,30 @@
  *  so only draw in SwapWindow
  */
 
-#include "boost/unordered/unordered_flat_map.hpp"
 #include <string>
 #include "../colors.hpp"
 
 class SDL_Window;
-class ImFontAtlas;
 class ImFont;
 
 namespace im_renderer
 {
+// One ImFont covers every size: since 1.92 the atlas rasterizes a size the first time text is
+// drawn at it, so this is just a handle plus the size to draw at, and changing size is free.
 struct font
 {
     font(std::string path, int fontsize, bool outline = false);
     std::string path;
     int size;
-    int new_size;
-    bool outline       = false;
-    bool needs_rebuild = true;
+    bool outline = false;
+    // Null until the overlay has a context (fonts are constructed before it exists)
     operator ImFont *();
     void stringSize(std::string string, float *x, float *y);
     void changeSize(int new_font_size);
-    void rebuild();
-    ImFontAtlas *font_atlas{ nullptr };
-    boost::unordered_flat_map<int, ImFont *> size_map;
+
+private:
+    ImFont *handle{ nullptr };
+    bool failed{ false };
 };
 
 class Texture

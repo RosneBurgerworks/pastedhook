@@ -1,0 +1,3 @@
+# Vendored Dear ImGui: keep upstream files byte-identical so a version bump is a file copy.
+DisableFormat: true
+SortIncludes: false

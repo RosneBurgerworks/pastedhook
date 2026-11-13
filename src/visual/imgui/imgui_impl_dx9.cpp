@@ -188,7 +188,7 @@ void setup_render_state(ImDrawData *draw_data, int fb_width, int fb_height)
 
 void bind_texture(ImTextureID id)
 {
-    auto *tex = static_cast<dx9_texture *>(id);
+    auto *tex = reinterpret_cast<dx9_texture *>((intptr_t) id);
     if (tex && !tex->texture)
         upload(tex);
     if (!tex || !tex->texture)
@@ -252,10 +252,11 @@ void ImGui_ImplDX9_Render(ImDrawData *draw_data)
     if (fb_width <= 0 || fb_height <= 0)
         return;
 
-    // imrenderer appends its own draw lists after ImGui::Render, so the
-    // Total*Count fields are stale; count them here.
+    // Count rather than trusting draw_data's totals: imrenderer appends its own draw list after
+    // ImGui::Render, so anything Render computed is already out of date. Note CmdLists.Size, not
+    // the obsolete CmdListsCount, which Render freezes before that list is appended.
     int vertex_count = 0, index_count = 0;
-    for (int n = 0; n < draw_data->CmdListsCount; n++)
+    for (int n = 0; n < draw_data->CmdLists.Size; n++)
     {
         vertex_count += draw_data->CmdLists[n]->VtxBuffer.Size;
         index_count += draw_data->CmdLists[n]->IdxBuffer.Size;
@@ -272,7 +273,7 @@ void ImGui_ImplDX9_Render(ImDrawData *draw_data)
         dx9::vcall(g_vertex_buffer, dx9::buffer::UNLOCK);
         return;
     }
-    for (int n = 0; n < draw_data->CmdListsCount; n++)
+    for (int n = 0; n < draw_data->CmdLists.Size; n++)
     {
         const ImDrawList *cmd_list = draw_data->CmdLists[n];
         const ImDrawVert *vtx_src  = cmd_list->VtxBuffer.Data;
@@ -310,7 +311,7 @@ void ImGui_ImplDX9_Render(ImDrawData *draw_data)
     const ImVec2 clip_off = draw_data->DisplayPos;
     int global_vtx_offset = 0;
     int global_idx_offset = 0;
-    for (int n = 0; n < draw_data->CmdListsCount; n++)
+    for (int n = 0; n < draw_data->CmdLists.Size; n++)
     {
         const ImDrawList *cmd_list = draw_data->CmdLists[n];
         for (int cmd_i = 0; cmd_i < cmd_list->CmdBuffer.Size; cmd_i++)
@@ -326,7 +327,7 @@ void ImGui_ImplDX9_Render(ImDrawData *draw_data)
                 if (scissor.left < fb_width && scissor.top < fb_height && scissor.right >= 0 && scissor.bottom >= 0 && pcmd->ElemCount > 0)
                 {
                     dx9::vcall(g_device, dx9::device::SET_SCISSOR_RECT, &scissor);
-                    bind_texture(pcmd->TextureId);
+                    bind_texture(pcmd->GetTexID());
                     dx9::vcall(g_device, dx9::device::DRAW_INDEXED_PRIMITIVE, dx9::PT_TRIANGLELIST, std::int32_t(global_vtx_offset), std::uint32_t(0), std::uint32_t(cmd_list->VtxBuffer.Size), std::uint32_t(global_idx_offset), std::uint32_t(pcmd->ElemCount / 3));
                 }
             }
@@ -351,7 +352,7 @@ void ImGui_ImplDX9_Render(ImDrawData *draw_data)
 ImTextureID ImGui_ImplDX9_CreateTexture(const unsigned char *rgba, int width, int height, bool linear)
 {
     if (!rgba || width <= 0 || height <= 0)
-        return nullptr;
+        return ImTextureID_Invalid;
     auto *tex   = new dx9_texture();
     tex->width  = width;
     tex->height = height;
@@ -359,12 +360,12 @@ ImTextureID ImGui_ImplDX9_CreateTexture(const unsigned char *rgba, int width, in
     tex->rgba.assign(rgba, rgba + std::size_t(width) * height * 4);
     upload(tex);
     g_textures.push_back(tex);
-    return tex;
+    return (ImTextureID)(intptr_t) tex;
 }
 
 void ImGui_ImplDX9_DestroyTexture(ImTextureID id)
 {
-    auto *tex = static_cast<dx9_texture *>(id);
+    auto *tex = reinterpret_cast<dx9_texture *>((intptr_t) id);
     if (!tex)
         return;
     g_textures.erase(std::remove(g_textures.begin(), g_textures.end(), tex), g_textures.end());
@@ -379,5 +380,55 @@ void ImGui_ImplDX9_InvalidateDeviceObjects()
     {
         dx9::release(tex->texture);
         tex->texture = nullptr;
+    }
+}
+
+// ImGui owns the atlas pixels and tells us which parts changed. We keep our own copy in the
+// dx9_texture wrapper regardless, because that is what lets a texture come back after a device
+// reset - so an update is just "patch the copy and drop the D3D texture", and bind_texture
+// re-uploads it the next time it is drawn with.
+void ImGui_ImplDX9_UpdateTexture(ImTextureData *tex)
+{
+    if (!tex)
+        return;
+    if (tex->Format != ImTextureFormat_RGBA32)
+    {
+        logging::Info("dx9: unsupported atlas format %d", int(tex->Format));
+        return;
+    }
+
+    if (tex->Status == ImTextureStatus_WantCreate)
+    {
+        auto *backing   = new dx9_texture();
+        backing->width  = tex->Width;
+        backing->height = tex->Height;
+        backing->linear = true;
+        const auto *pixels = static_cast<const unsigned char *>(tex->GetPixels());
+        backing->rgba.assign(pixels, pixels + std::size_t(tex->Width) * tex->Height * 4);
+        upload(backing);
+        g_textures.push_back(backing);
+        tex->SetTexID((ImTextureID)(intptr_t) backing);
+        tex->SetStatus(ImTextureStatus_OK);
+    }
+    else if (tex->Status == ImTextureStatus_WantUpdates)
+    {
+        if (auto *backing = reinterpret_cast<dx9_texture *>((intptr_t) tex->TexID))
+        {
+            for (const ImTextureRect &r : tex->Updates)
+                for (int y = 0; y < r.h; ++y)
+                {
+                    const auto *src = static_cast<const unsigned char *>(tex->GetPixelsAt(r.x, r.y + y));
+                    std::memcpy(backing->rgba.data() + (std::size_t(r.y + y) * tex->Width + r.x) * 4, src, std::size_t(r.w) * 4);
+                }
+            dx9::release(backing->texture);
+            backing->texture = nullptr;
+        }
+        tex->SetStatus(ImTextureStatus_OK);
+    }
+    else if (tex->Status == ImTextureStatus_WantDestroy)
+    {
+        ImGui_ImplDX9_DestroyTexture(tex->TexID);
+        tex->SetTexID(ImTextureID_Invalid);
+        tex->SetStatus(ImTextureStatus_Destroyed);
     }
 }

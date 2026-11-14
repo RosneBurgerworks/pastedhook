@@ -53,6 +53,7 @@ if(EnableVisuals)
             "${CMAKE_CURRENT_LIST_DIR}/ESP.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/ExplosionCircles.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/HeadESP.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/IntroAnimation.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/KillfeedColor.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/Tracers.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/Radar.cpp"

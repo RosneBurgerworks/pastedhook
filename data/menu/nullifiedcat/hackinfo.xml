@@ -24,6 +24,7 @@
             <AutoVariable width="fill" target="hack-info.enable" label="Enable Cathook label" tooltip="Controls text at top left of screen."/>
             <AutoVariable width="fill" target="hack-info.minimal" label="Minimal Cathook label" tooltip="Only show the rainbow text in the label."/>
             <AutoVariable width="fill" target="hack-info.compact" label="Compact watermark" tooltip="One boxed line instead: name, clock, and ping (frame time off a server)."/>
+            <AutoVariable width="fill" target="hack-info.intro" label="Intro animation" tooltip="Type the name out on screen when the cheat is injected. Only runs at injection, so turning it on takes effect next launch."/>
         </List>
     </Box>
 </Tab>

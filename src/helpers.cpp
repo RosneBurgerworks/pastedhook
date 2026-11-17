@@ -62,7 +62,12 @@ void BeginConVars()
                                      "hud_fastswitch 1\n"
                                      "tf_medigun_autoheal 1\n"
                                      "cat_fixvac\n"
-                                     "fps_max 30\n"
+                                     "fps_max 67\n"
+                                     "cl_cmdrate 66\n"
+                                     "cl_updaterate 66\n"
+                                     "cl_interp 0\n"
+                                     "cl_interp_ratio 1\n"
+                                     "rate 786432\n"
                                      "cat_ipc_connect\n"
                                      "cat_load bot\n";
         }

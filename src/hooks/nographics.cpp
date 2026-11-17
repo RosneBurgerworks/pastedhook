@@ -77,9 +77,15 @@ static InitRoutine init_nographics(
             },
             "material_cm");
     });
+// Particle creation and precaching are already patched out, so the .pcf definitions behind them
+// are usually dead weight - but whether blocking them saves anything (or upsets the particle
+// manager) depends on the build, so it stays opt-in and off by default. Measure with
+// "memory_report" either side of a level load.
+static settings::Boolean block_particle_files{ "hack.nullgraphics.block-particle-files", "false" };
+
 static bool blacklist_file(const char *filename)
 {
-    const static char *blacklist[] = { ".ani", ".wav", ".mp3", ".vvd", ".vtx", ".vtf", ".vfe", ".cache" /*, ".pcf"*/ };
+    const static char *blacklist[] = { ".ani", ".wav", ".mp3", ".vvd", ".vtx", ".vtf", ".vfe", ".cache" };
     if (!filename || !std::strncmp(filename, "materials/console/", 18))
         return false;
 
@@ -116,6 +122,9 @@ static bool blacklist_file(const char *filename)
     for (int i = 0; i < sizeof(blacklist) / sizeof(blacklist[0]); ++i)
         if (!std::strcmp(ext_p, blacklist[i]))
             return true;
+
+    if (block_particle_files && !std::strcmp(ext_p, ".pcf"))
+        return true;
 
     return false;
 }
@@ -229,13 +238,29 @@ static bool hooked_fs = false;
 static std::vector<BytePatch *> ram_patches;
 static void ReduceRamUsage()
 {
-    if (!hooked_fs)
+    // g_IFileSystem only exists once CreateInterfaces() has run, which happens *after* the early
+    // init routines. Without this guard the textmode path called in here with a null filesystem:
+    // VMTHook::Set reads the vtable pointer straight out of the object, so injection faulted on
+    // address 0 - and because the latch below was set first, the later well-timed calls skipped
+    // the hooks entirely, leaving the file blacklist off even if it had survived.
+    if (!hooked_fs && g_IFileSystem)
     {
-        /* TO DO: Improves load speeds but doesn't reduce memory usage a lot
-         * It seems engine still allocates significant parts without them
-         * being really used
-         * Plan B: null subsystems (Particle, Material, Model partially, Sound and etc.)
-         */
+        /* This blacklist mostly buys load speed rather than memory: the engine reserves its
+         * pools, string tables and model cache up front whether or not the data arrives.
+         *
+         * The old note here proposed "Plan B: null subsystems (Particle, Material, Model
+         * partially, Sound and etc.)". Most of that is now in place, further down this file and
+         * in NullHook(): particle creation, precache and effect events are patched to return
+         * immediately, the material system runs in stub mode, and textures (.vtf) and model
+         * geometry (.vvd/.vtx) never load. Two of the four are deliberately left alone:
+         *   - Model: .mdl itself has to load. Bone setup reads the studiohdr, so blocking it
+         *     takes the aimbot, backtrack and every vischeck with it.
+         *   - Sound: soundcache.cpp polls GetActiveSounds() each tick and navparser/FollowBot
+         *     use it to track players the server has stopped updating. Nulling sound blinds the
+         *     bot in exactly the mode this file exists for.
+         * What is left is engine allocation we do not control from here, so the next step is
+         * measurement, not more patches: "memory_report", or debug.memory-report for a periodic
+         * line, prints RSS so a change can be judged instead of guessed at. */
         hooked_fs = true;
         fs_hook.Set(reinterpret_cast<void *>(g_IFileSystem));
         fs_hook.HookMethod(FSHook_FindFirst, vtables::filesystem::find_first, &FSorig_FindFirst);
@@ -295,7 +320,6 @@ static InitRoutineEarly nullify_textmode(
         static BytePatch sdl_show_create(gSignatures.GetLauncherSignature, sigs::sdl_show_window_after_create, 0x7, nop5);
         static BytePatch sdl_show_present(gSignatures.GetLauncherSignature, sigs::sdl_show_window_present, 0x4, nop5);
 
-        ReduceRamUsage();
         static BytePatch patch5(gSignatures.GetEngineSignature(sigs::video_mode_setup_startup_graphic), { 0xC3 });
         static BytePatch patch6(gSignatures.GetMaterialSystemSignature, sigs::material_system_swap_buffers, 0x0, { 0x31, 0xC0, 0x40, 0xC3 });
         static BytePatch patch7(gSignatures.GetEngineSignature, sigs::v_render_view, 0x0, { 0xC3 });
@@ -314,9 +338,6 @@ static Timer signon_timer;
 static InitRoutine nullifiy_textmode2(
     []()
     {
-#if ENABLE_TEXTMODE
-        ReduceRamUsage();
-#endif
         null_graphics.installChangeCallback(
             [](settings::VariableBase<bool> &, bool after)
             {

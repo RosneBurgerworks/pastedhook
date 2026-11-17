@@ -133,8 +133,10 @@ void Update()
         if (EntIsDormant(raw))
             continue;
         valid_ents.push_back(&ent);
+#if ENABLE_VISUALS
         if ((ent.m_Type() == ENTITY_PLAYER || ent.m_Type() == ENTITY_BUILDING || ent.m_Type() == ENTITY_NPC) && ent.m_bAlivePlayer())
             ent.hitboxes.UpdateBones();
+#endif
     }
 }
 

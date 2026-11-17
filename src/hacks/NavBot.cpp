@@ -1530,7 +1530,7 @@ bool stayNear()
         return false;
 
     // Failed paths allowed in this run, across all targets (see stayNearTarget)
-    constexpr int MAX_STAYNEAR_PATH_FAILURES = 3;
+    constexpr int MAX_STAYNEAR_PATH_FAILURES = 1;
     int failures_left                        = MAX_STAYNEAR_PATH_FAILURES;
 
     // Check and use our previous target if available

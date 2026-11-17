@@ -165,12 +165,16 @@ static void updateAntiAfk()
     }
 }
 
+// g_ISurface is only created in visual builds, so this would be a null call in textmode -
+// where there is no cursor to fix in the first place.
+#if ENABLE_VISUALS
 CatCommand fix_cursor("fix_cursor", "Fix the GUI cursor being visible",
                       []()
                       {
                           g_ISurface->LockCursor();
                           g_ISurface->SetCursorAlwaysVisible(false);
                       });
+#endif
 
 // Use to send a autobalance request to the server that doesnt prevent you from
 // using it again, Allowing infinite use of it.

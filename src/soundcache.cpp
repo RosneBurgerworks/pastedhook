@@ -1,6 +1,8 @@
 #include "common.hpp"
 #include "soundcache.hpp"
 
+#include <vector>
+
 
 
 namespace soundcache
@@ -18,9 +20,15 @@ static void CreateMove()
     for (const auto &i : sound_list)
         cache_sound(i.m_pOrigin, i.m_nSoundSource);
 
-    for (auto const &[key,val]: sound_cache)
+    // Collect first, erase after: this is an open-addressing map, so erasing inside the loop can
+    // relocate the remaining elements and leave the range-for walking freed slots.
+    static std::vector<int> expired;
+    expired.clear();
+    for (auto const &[key, val] : sound_cache)
         if (val.last_update.check(EXPIRETIME) || (key <= g_IEngine->GetMaxClients() && !g_pPlayerResource->isAlive(key)))
-            sound_cache.erase(key);
+            expired.push_back(key);
+    for (int key : expired)
+        sound_cache.erase(key);
 }
 
 static InitRoutine init([]() {

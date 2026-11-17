@@ -16,6 +16,7 @@
 namespace hitrate
 {
 int lastammo{ 0 };
+int lastweapon{ -1 };
 
 int count_shots{ 0 };
 int count_hits_sniper{ 0 };
@@ -112,8 +113,18 @@ void Update()
     if (CE_GOOD(weapon) && g_pLocalPlayer->weapon_mode == weapon_hitscan)
     {
 
-        int ammo = CE_INT(LOCAL_E, netvar.m_iAmmo + 4);
-        if (ammo < lastammo && !aimbot_shot.check(500) && aimbot_target_idx <= 0)
+        const int weapon_idx = weapon->m_IDX;
+        int ammo             = CE_INT(LOCAL_E, netvar.m_iAmmo + 4);
+        // Count every hitscan shot, the aimbot's included. The old guard wanted a
+        // recent AimbotShot() *and* no aimbot target, but AimbotShot() sets the
+        // timer and the target together, so those could never both hold and this
+        // never ran: count_shots stayed 0, so hitrate had a zero denominator. The
+        // resolver bookkeeping further down OnShot() was unreachable for the same
+        // reason. A weapon switch changes which ammo pool we read, so re-baseline
+        // across one rather than mistaking the step for a shot.
+        if (weapon_idx != lastweapon)
+            lastweapon = weapon_idx;
+        else if (ammo < lastammo)
             OnShot();
         lastammo = ammo;
         // Resolver

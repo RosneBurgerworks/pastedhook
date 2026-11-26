@@ -89,6 +89,8 @@ void EntityHitboxCache::UpdateBones()
     if (!bone_ptr || bones.empty())
         return;
 
+    if (CE_GOOD(LOCAL_E) && hit_idx == LOCAL_E->m_IDX)
+        return;
     // Thanks to the epic doghook developers (mainly F1ssion and MrSteyk)
     // I do not have to find all of these signatures and dig through ida
 
@@ -96,7 +98,7 @@ void EntityHitboxCache::UpdateBones()
     typedef BoneCache *(*GetBoneCache_t)(uintptr_t);
     typedef void (*BoneCacheUpdateBones_t)(BoneCache *, matrix3x4_t * bones, unsigned, float time);
     static auto bone_handle_insn                = gSignatures.GetClientSignature(sigs::base_animating_bone_handle);
-    static auto hitbox_bone_cache_handle_offset = bone_handle_insn ? *(unsigned *) (bone_handle_insn + 24) : 0u;
+    static auto hitbox_bone_cache_handle_offset = bone_handle_insn ? *(unsigned *) (bone_handle_insn + 3) : 0u;
     static auto studio_get_bone_cache           = (GetBoneCache_t) gSignatures.GetClientSignature(sigs::studio_get_bone_cache);
     static auto bone_cache_update_bones         = (BoneCacheUpdateBones_t) gSignatures.GetClientSignature(sigs::studio_bone_cache_update_bones);
 

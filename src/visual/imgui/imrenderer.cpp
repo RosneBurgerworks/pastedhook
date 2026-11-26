@@ -150,8 +150,16 @@ static void loadPendingTextures()
 {
     while (!textures().empty())
     {
-        textures().top()->load();
+        Texture *texture = textures().top();
         textures().pop();
+        try
+        {
+            texture->load();
+        }
+        catch (const std::exception &e)
+        {
+            logging::Info("imgui: texture load failed: %s", e.what());
+        }
     }
 }
 

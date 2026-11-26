@@ -283,8 +283,12 @@ re::ITFMatchGroupDescription::Layout &re::ITFMatchGroupDescription::layout()
         if (cmp && cmp[2] == 0x07 && cmp[3] == 0x83 && cmp[4] == 0xF8)
             out.table_max = cmp[5];
         auto *force = reinterpret_cast<uint8_t *>(gSignatures.GetClientSignature(sigs::match_desc_force_client_settings));
+        // mov word [r12+disp8], r10w - r12 as base needs a SIB byte, so the displacement is at +5
         if (force && force[0] == 0x66 && force[1] == 0x45 && force[2] == 0x89 && force[3] == 0x54 && force[4] == 0x24)
             out.force_client_settings = force[5];
+        // mov word [rbx+disp8], r12w - no SIB byte here, so the displacement sits at +4 instead
+        else if (force && force[0] == 0x66 && force[1] == 0x44 && force[2] == 0x89 && force[3] == 0x63)
+            out.force_client_settings = force[4];
         logging::Info("ITFMatchGroupDescription layout id=%zx force=%zx max=%d", out.id, out.force_client_settings, out.table_max);
         return out;
     }();

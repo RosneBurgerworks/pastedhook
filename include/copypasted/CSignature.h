@@ -45,6 +45,8 @@ public:
     static uintptr_t dwFindPattern(uintptr_t dwAddress, uintptr_t dwLength, const char *szPattern);
     static void *GetModuleHandleSafe(const char *pszModuleName);
     static uintptr_t GetSignature(const char *chPattern, sharedobj::SharedObject &obj, int idx);
+    static uintptr_t GetSignatureOccurrence(const char *chPattern, sharedobj::SharedObject &obj, int idx, int occurrence);
+    static uintptr_t GetClientSignatureOccurrence(const char *chPattern, int occurrence);
     static uintptr_t GetClientSignature(const char *chPattern);
     static uintptr_t GetEngineSignature(const char *chPattern);
     static uintptr_t GetLauncherSignature(const char *chaPattern);

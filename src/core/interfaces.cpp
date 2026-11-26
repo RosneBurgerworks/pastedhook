@@ -323,7 +323,7 @@ void CreateInterfaces()
 
     {
         auto *insn = reinterpret_cast<uint8_t *>(MustEngineSig(sigs::demo_player, "demoplayer"));
-        auto **slot = reinterpret_cast<void **>(resolve_rip_relative(insn + 38, 3, 7));
+        auto **slot = reinterpret_cast<void **>(resolve_rip_relative(insn + 14, 3, 7));
         demoplayer  = slot ? *slot : nullptr;
         logging::Info("demoplayer %p", demoplayer);
     }

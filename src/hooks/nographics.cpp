@@ -317,7 +317,7 @@ static InitRoutineEarly nullify_textmode(
         static BytePatch sdl_hidden(gSignatures.GetLauncherSignature, sigs::sdl_create_window_flags, 0x2, { 0x08 });
         static BytePatch sdl_skip_vk(gSignatures.GetLauncherSignature, sigs::sdl_create_window_flags, 0x9, { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
         static BytePatch sdl_show_resize(gSignatures.GetLauncherSignature, sigs::sdl_show_window_resize, 0x4, nop5);
-        static BytePatch sdl_show_create(gSignatures.GetLauncherSignature, sigs::sdl_show_window_after_create, 0x7, nop5);
+        static BytePatch sdl_show_create(gSignatures.GetLauncherSignature, sigs::sdl_show_window_after_create, 0x4, nop5);
         static BytePatch sdl_show_present(gSignatures.GetLauncherSignature, sigs::sdl_show_window_present, 0x4, nop5);
 
         static BytePatch patch5(gSignatures.GetEngineSignature(sigs::video_mode_setup_startup_graphic), { 0xC3 });
@@ -355,8 +355,8 @@ static InitRoutine nullifiy_textmode2(
         static BytePatch patch_menu_update(gSignatures.GetClientSignature, sigs::menu_model_update, 0x0, { 0xC3 });
         static BytePatch patch_menu_apply(gSignatures.GetClientSignature, sigs::menu_model_apply_sequence, 0x0, { 0xC3 });
         static BytePatch patch_menu_set(gSignatures.GetClientSignature, sigs::menu_item_model_set, 0x0, { 0xC3 });
-        static BytePatch patch_html_a(gSignatures.GetClientSignature, sigs::html_createbrowser_gate_a, 0x1c, { 0x48, 0x31, 0xFF });
-        static BytePatch patch_html_b(gSignatures.GetClientSignature, sigs::html_createbrowser_gate_b, 0x1c, { 0x48, 0x31, 0xFF });
+        static BytePatch patch_html_a(SigAdd(CSignature::GetClientSignatureOccurrence(sigs::html_createbrowser_gate, 0), 0x19), std::vector<unsigned char>{ 0x48, 0x31, 0xFF });
+        static BytePatch patch_html_b(SigAdd(CSignature::GetClientSignatureOccurrence(sigs::html_createbrowser_gate, 1), 0x19), std::vector<unsigned char>{ 0x48, 0x31, 0xFF });
         static BytePatch patch_vox(gSignatures.GetEngineSignature, sigs::vox_shutdown_bad_vcall, 0x22, { 0x90, 0x90, 0x90 });
         static BytePatch patch_scene(gSignatures.GetServerSignature, sigs::server_scene_entity_should_transmit, 0x0, { 0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3 });
         static BytePatch patch_base(gSignatures.GetServerSignature, sigs::server_base_entity_should_transmit, 0x0, { 0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3 });

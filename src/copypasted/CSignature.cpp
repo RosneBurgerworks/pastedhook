@@ -113,6 +113,11 @@ static CSignature_space::SharedObjStorage objects[CSignature_space::entry_count]
 
 uintptr_t CSignature::GetSignature(const char *chPattern, sharedobj::SharedObject &obj, int idx)
 {
+    return GetSignatureOccurrence(chPattern, obj, idx, 0);
+}
+
+uintptr_t CSignature::GetSignatureOccurrence(const char *chPattern, sharedobj::SharedObject &obj, int idx, int occurrence)
+{
     auto &object = objects[idx];
     if (!object.inited)
     {
@@ -137,15 +142,28 @@ uintptr_t CSignature::GetSignature(const char *chPattern, sharedobj::SharedObjec
         object.inited = true;
     }
 
-    uintptr_t patr = dwFindPattern(uintptr_t(object.module) + object.textOffset, uintptr_t(object.module) + object.textOffset + object.textSize, chPattern);
-    if (!patr)
-        return 0;
+    const uintptr_t begin = uintptr_t(object.module) + object.textOffset;
+    const uintptr_t end   = begin + object.textSize;
+
+    uintptr_t patr = 0;
+    uintptr_t from = begin;
+    for (int i = 0; i <= occurrence; ++i)
+    {
+        patr = dwFindPattern(from, end, chPattern);
+        if (!patr)
+            return 0;
+        from = patr + 1;
+    }
     return patr - uintptr_t(object.module) + object.moduleMap->l_addr;
 }
 
 uintptr_t CSignature::GetClientSignature(const char *chPattern)
 {
     return GetSignature(chPattern, sharedobj::client(), CSignature_space::client);
+}
+uintptr_t CSignature::GetClientSignatureOccurrence(const char *chPattern, int occurrence)
+{
+    return GetSignatureOccurrence(chPattern, sharedobj::client(), CSignature_space::client, occurrence);
 }
 uintptr_t CSignature::GetEngineSignature(const char *chPattern)
 {

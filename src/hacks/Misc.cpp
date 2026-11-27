@@ -69,7 +69,7 @@ static bool TFShouldDraw_hook(IClientEntity *self)
     auto original = (ShouldDrawFn) tf_shoulddraw_detour.GetOriginalFunc();
     if (!original)
         return true;
-    if (render_zoomed && baseplayer_shoulddraw)
+    if (render_zoomed && baseplayer_shoulddraw && CE_GOOD(LOCAL_E) && self == RAW_ENT(LOCAL_E))
         return baseplayer_shoulddraw(self);
     return original(self);
 }
@@ -130,7 +130,11 @@ static void tryPatchLocalPlayerShouldDraw(bool after)
 void forceLocalDrawFrameStage()
 {
     if (render_zoomed && g_pLocalPlayer->bZoomed && CE_GOOD(LOCAL_E))
+    {
         *((char *) RAW_ENT(LOCAL_E) + local_draw_viewmodel) = 1;
+        static matrix3x4_t bones[128];
+        EntSetupBones(RAW_ENT(LOCAL_E), bones, 128, 0x0007FF00 /* BONE_USED_BY_ANYTHING */, g_GlobalVars->curtime);
+    }
 }
 #endif
 

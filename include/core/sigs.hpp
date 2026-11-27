@@ -266,7 +266,7 @@ constexpr const char* base_animating_frame_advance =
 constexpr const char* base_player_should_interpolate =
   "48 3B 3D ? ? ? ? ? ? 55 48 89 E5 53";
 constexpr const char* tf_player_should_draw =
-  "55 48 89 E5 41 54 49 89 FC 53 E8 ? ? ? ? 84 C0 ? ? 89 C3";
+  "55 48 89 E5 41 54 53 48 89 FB E8 ? ? ? ? 84 C0 74 ? 80 BB ? ? 00 00 00 75 ? E8 ? ? ? ? 48 85 C0 49 89 C4 74 ? 48 8B 00 4C 89 E7 FF 90 ? ? ? ? 84 C0 74 ? 4C 39 E3";
 constexpr const char* base_player_should_draw =
   "55 48 89 E5 53 48 89 FB 48 83 EC 08 E8 ? ? ? ? 84 C0 ? ? 48 8B 5D F8 31 C0 C9 C3 0F 1F 00 48 89 DF 48 8B 5D F8 C9 E9 ? ? ? ? 0F 1F 00 55 48 89 E5 53 48 8D 5F F8";
 constexpr const char* base_entity_should_draw =

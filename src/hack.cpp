@@ -23,6 +23,9 @@
 #include <visual/D3D9Hooks.hpp>
 #include "hack.hpp"
 #include "common.hpp"
+#if ENABLE_DEBUG_SERVER
+#include "debugserver/init.hpp"
+#endif
 #include "MiscTemporary.hpp"
 #include "DetourHook.hpp"
 #if ENABLE_GUI
@@ -611,6 +614,9 @@ free(logname);*/
         init_stack().top()();
         init_stack().pop();
     }
+#if ENABLE_DEBUG_SERVER
+    debugserver::Init();
+#endif
     logging::Info("Initializer stack done");
 #if ENABLE_TEXTMODE
     hack::command_stack().push("exec cat_autoexec_textmode");

@@ -97,4 +97,15 @@
             </LabeledObject>
         </List>
     </Box>
+    <Box padding="12 6 6 6" width="content" height="content" name="Auto rocket jump" x="370">
+        <List width="170">
+            <AutoVariable width="fill" target="autorocketjump.enable" label="Enable" tooltip="Fires a rocket at the ground behind you and times the jump so the blast launches you."/>
+            <AutoVariable width="fill" target="autorocketjump.automatic" label="Automatic" tooltip="Jump whenever a viable surface is found, instead of only when you press jump yourself."/>
+            <AutoVariable width="fill" target="autorocketjump.ctap" label="Crouch on fire" tooltip="Crouch on the firing tick. Gains height and is what makes a jump feel right."/>
+            <AutoVariable width="fill" target="autorocketjump.aim-offset" label="Aim offset" tooltip="How far behind you to place the aim point, in hammer units."/>
+            <AutoVariable width="fill" target="autorocketjump.blast-radius" label="Blast radius" tooltip="Effective self-damage radius. Lower than the rocket's full 146, or it commits to jumps that do not launch you."/>
+            <AutoVariable width="fill" target="autorocketjump.max-ticks" label="Simulation ticks" tooltip="How far ahead to simulate the rocket before giving up on a surface."/>
+            <AutoVariable width="fill" target="autorocketjump.timing-offset" label="Timing offset" tooltip="Shifts when the jump is committed, in ticks."/>
+        </List>
+    </Box>
 </Tab>

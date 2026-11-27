@@ -14,6 +14,7 @@
 #define ENABLE_BINARYMODE @Internal_Binarymode@
 #define ENABLE_PROFILER @EnableProfiler@
 #define ENABLE_NULLNEXUS @EnableNullNexus@
+#define ENABLE_DEBUG_SERVER @EnableDebugServer@
 #define ENABLE_LOGGING @EnableLogging@
 #define ENABLE_CLIP @EnableClip@
 

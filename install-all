@@ -8,6 +8,15 @@ set -e
 ./install-deps
 
 proccount=$(grep -c '^processor' /proc/cpuinfo)
+
+# Read-only debug query socket for tooling. Passed explicitly either way so a
+# previous --debug-server build cannot linger in the CMake cache.
+debug_server=0
+for arg in "$@"; do
+    case "$arg" in
+        --debug-server) debug_server=1 ;;
+    esac
+done
 printf 'Build mode: [1] Graphics (default), [2] Textmode: '
 read -r build_mode
 case "$build_mode" in
@@ -17,7 +26,7 @@ esac
 
 mkdir -p build
 pushd build >/dev/null
-cmake -DVisuals_DrawType="$visuals_draw_type" ..
+cmake -DVisuals_DrawType="$visuals_draw_type" -DEnableDebugServer="$debug_server" ..
 cmake --build . --target cathook -- -j"$proccount"
 popd >/dev/null
 

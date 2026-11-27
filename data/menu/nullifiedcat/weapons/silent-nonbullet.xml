@@ -1,0 +1,34 @@
+<Tab name="Silent non-bullet" padding="6 6 6 6">
+    <Box padding="12 6 6 6" width="content" height="content" name="General">
+        <List width="170">
+            <AutoVariable width="fill" target="silent-nonbullet.enable" label="Enable" tooltip="Silently aims melee, projectile and flame weapons on the click that fires them."/>
+            <AutoVariable width="fill" target="silent-nonbullet.fov" label="FOV" tooltip="Restricts targeting to this angle from your crosshair."/>
+            <AutoVariable width="fill" target="silent-nonbullet.visible" label="Visible only" tooltip="Skip targets with no line of sight to the point being aimed at."/>
+            <LabeledObject width="fill" label="Target" tooltip="How to choose between candidates.">
+                <Select target="silent-nonbullet.target-mode">
+                    <Option name="Smallest angle" value="0"/>
+                    <Option name="Nearest" value="1"/>
+                    <Option name="Lowest health" value="2"/>
+                </Select>
+            </LabeledObject>
+            <AutoVariable width="fill" target="silent-nonbullet.hitbox" label="Hitbox" tooltip="Which hitbox to aim at. 0 head, 4 chest."/>
+            <AutoVariable width="fill" target="silent-nonbullet.max-distance" label="Max distance" tooltip="Range cap in hammer units. 0 disables the limit."/>
+        </List>
+    </Box>
+    <Box padding="12 6 6 6" width="content" height="content" name="Weapon types" x="190">
+        <List width="150">
+            <AutoVariable width="fill" target="silent-nonbullet.melee" label="Melee"/>
+            <AutoVariable width="fill" target="silent-nonbullet.proj" label="Projectile"/>
+            <AutoVariable width="fill" target="silent-nonbullet.flame" label="Flame"/>
+            <AutoVariable width="fill" target="silent-nonbullet.melee-range" label="Melee range" tooltip="TF2's melee trace reaches about 48 units."/>
+            <AutoVariable width="fill" target="silent-nonbullet.flame_cone" label="Flame cone" tooltip="Angle within which a flame target counts."/>
+        </List>
+    </Box>
+    <Box padding="12 6 6 6" width="content" height="content" name="Filters" x="360">
+        <List width="170">
+            <AutoVariable width="fill" target="silent-nonbullet.ignore-invulnerable" label="Ignore invulnerable" tooltip="Skip ubered or bonked targets."/>
+            <AutoVariable width="fill" target="silent-nonbullet.ignore-cloaked" label="Ignore cloaked" tooltip="Skip cloaked spies."/>
+            <AutoVariable width="fill" target="silent-nonbullet.buildings" label="Target buildings" tooltip="Also aim projectiles at enemy sentries, dispensers and teleporters."/>
+        </List>
+    </Box>
+</Tab>

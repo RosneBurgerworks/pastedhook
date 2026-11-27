@@ -52,3 +52,7 @@ add_subdirectory(settings)
 if(EnableVisuals)
     add_subdirectory(visual)
 endif()
+
+if(EnableDebugServer)
+    add_subdirectory(debugserver)
+endif()

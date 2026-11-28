@@ -39,7 +39,7 @@ t.me/burgerhook
 
 ## Reporting Issues
 
-If some things doesn't work as expected, please open issues on GitHub using [this page](https://github.com/pupnoodle/cathook/issues).
+If some things doesn't work as expected, please open issues on GitHub using [this page](https://github.com/rosneburgerworks/pastedhook/issues).
 
 ## Contributing
 

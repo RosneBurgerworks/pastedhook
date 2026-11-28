@@ -47,4 +47,17 @@
             <AutoVariable width="fill" target="mvmtools.auto-f4" label="Auto F4"/>
         </List>
     </Box>
+    <Box height="content" width="content" padding="12 6 6 6" name="Privacy" x="430">
+        <List width="160">
+            <LabeledObject width="fill" label="Streamer mode" tooltip="Replace player names with a relationship label, so names never reach the screen or a capture. Each level includes the ones before it.">
+                <Select target="name.streamer-mode">
+                    <Option name="Off" value="0"/>
+                    <Option name="Yourself" value="1"/>
+                    <Option name="+ Friends" value="2"/>
+                    <Option name="+ Party" value="3"/>
+                    <Option name="Everyone" value="4"/>
+                </Select>
+            </LabeledObject>
+        </List>
+    </Box>
 </Tab>

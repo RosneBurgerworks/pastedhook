@@ -380,7 +380,9 @@ void StoreClientData()
     const char *persona = "";
     if (g_ISteamUser && g_ISteamFriends)
     {
-        const char *name = hooked_methods::methods::GetFriendPersonaName(g_ISteamFriends, g_ISteamUser->GetSteamID());
+        hooked_methods::persona_streamer_bypass = true;
+        const char *name                        = hooked_methods::methods::GetFriendPersonaName(g_ISteamFriends, g_ISteamUser->GetSteamID());
+        hooked_methods::persona_streamer_bypass = false;
         if (name)
             persona = name;
     }

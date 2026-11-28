@@ -1897,8 +1897,12 @@ static void DrawText()
     // Debug stuff
     if (!aimbot_debug)
         return;
-    for (auto const &ent : entity_cache::player_cache)
+    const int max_clients = g_IEngine ? g_IEngine->GetMaxClients() : 0;
+    for (int i = 1; i <= max_clients; ++i)
     {
+        CachedEntity *ent = ENTITY(i);
+        if (CE_BAD(ent) || ent->m_Type() != ENTITY_PLAYER)
+            continue;
 
         Vector screen;
         Vector oscreen;

@@ -52,6 +52,7 @@ DECLARE_HOOKED_METHOD(CanPacket, bool, INetChannel *);
 DECLARE_HOOKED_METHOD(Shutdown, void, INetChannel *, const char *);
 DECLARE_HOOKED_METHOD(SendDatagram, int, INetChannel *, bf_write *);
 // ISteamFriends
+extern bool persona_streamer_bypass;
 DECLARE_HOOKED_METHOD(GetFriendPersonaName, const char *, ISteamFriends *, CSteamID);
 // IEngineVGui
 DECLARE_HOOKED_METHOD(Paint, void, IEngineVGui *, PaintMode_t);

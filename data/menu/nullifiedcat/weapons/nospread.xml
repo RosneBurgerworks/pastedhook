@@ -21,4 +21,16 @@
             </LabeledObject>
         </List>
     </Box>
+    <Box padding="12 6 6 6" width="content" height="content" name="No recoil" x="190">
+        <List width="180">
+            <AutoVariable width="fill" target="norecoil.enable" label="Enable" tooltip="Subtract the punch angle from the commands you fire yourself, so a shot taken while the view is kicked leaves along your crosshair. Aimbot and perfect silent already do this for their own shots."/>
+            <AutoVariable width="fill" target="norecoil.scale" label="Scale" tooltip="How much of the punch to remove. 1 is all of it, 0.5 leaves half the kick in the shot." min="0" max="1" step="0.05"/>
+            <AutoVariable width="fill" target="norecoil.hitscan" label="Hitscan" tooltip="Bullets. Nospread never corrects angles for these, so this is the one that matters."/>
+            <AutoVariable width="fill" target="norecoil.projectile" label="Projectile" tooltip="Skipped automatically while nospread's projectile option is on, because that fixup already removes punch along with spread."/>
+            <AutoVariable width="fill" target="norecoil.continuous" label="Every command" tooltip="Correct every command instead of only the ones that fire. Needed for charge weapons, which fire on button release."/>
+            <AutoVariable width="fill" target="norecoil.max-punch" label="Punch cap" tooltip="Degrees. A punch read larger than this is treated as a bad read and left alone. 0 disables the check."/>
+            <AutoVariable width="fill" target="visual.no-shake" label="No view shake" tooltip="The render side half, from visuals: zeroes the punch angle while the frame is drawn so the screen does not kick. Separate from the correction above."/>
+            <AutoVariable width="fill" target="norecoil.debug" label="Debug" tooltip="Log every correction. cat_norecoil_status prints the counters and the live punch angle."/>
+        </List>
+    </Box>
 </Tab>

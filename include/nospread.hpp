@@ -6,6 +6,7 @@ struct bf_read;
 namespace hacks::tf2::nospread
 {
 extern bool is_syncing;
+bool shouldNoSpread(bool projectile);
 bool SendNetMessage(INetMessage *);
 void SendNetMessagePost();
 bool DispatchUserMessage(bf_read *, int);

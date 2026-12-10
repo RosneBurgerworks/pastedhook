@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "Tickbase.hpp"
 #include "Warp.hpp"
+#include "PSilent.hpp"
 #include "DetourHook.hpp"
 #include "WeaponData.hpp"
 #include "MiscTemporary.hpp"
@@ -38,6 +39,11 @@ static bool dt_key_valid    = true;
 
 static DetourHook cl_move_detour;
 using CL_Move_t = void (*)(float, bool);
+
+bool ChokeAvailable()
+{
+    return cl_move_detour.GetOriginalFunc() != nullptr;
+}
 
 constexpr int kSignonFull = 6;
 
@@ -248,7 +254,7 @@ bool WriteShiftMove()
     return ch->SendNetMsg(msg);
 }
 
-static void RunTick(float extra, bool final_tick, CL_Move_t orig)
+static void RunTick(float extra, bool final_tick, CL_Move_t orig, bool send = true)
 {
     --shifted_ticks;
     if (dt_wait > 0)
@@ -260,7 +266,7 @@ static void RunTick(float extra, bool final_tick, CL_Move_t orig)
 
     if (!final_tick)
         hooked_methods::UpdatePred();
-    orig(extra, final_tick);
+    orig(extra, final_tick && send);
 }
 
 static void MoveManage()
@@ -301,7 +307,7 @@ static void Move(float extra, bool final_tick)
     {
         if (shifted_ticks || shifted_goal)
             Reset();
-        orig(extra, final_tick);
+        orig(extra, final_tick && !hacks::tf2::psilent::WantChoke());
         return;
     }
 
@@ -322,10 +328,12 @@ static void Move(float extra, bool final_tick)
         hacks::tf2::warp::in_warp = warp_active;
         first_shift_tick          = true;
 
+        const bool psilent_choke = !shifting && hacks::tf2::psilent::WantChoke();
+
         while (shifted_ticks > shifted_goal)
         {
             bool last = shifted_ticks - 1 == shifted_goal || g_IBaseClientState->chokedcommands() >= kMaxShift - 1;
-            RunTick(extra, last, orig);
+            RunTick(extra, last, orig, !psilent_choke);
             first_shift_tick = false;
         }
 

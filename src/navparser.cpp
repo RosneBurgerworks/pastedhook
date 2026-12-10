@@ -974,13 +974,32 @@ static int clampedBlacklistTime()
         time = 500;
     return time;
 }
+static std::pair<CNavArea *, CNavArea *> currentStuckConnection()
+{
+    if (!map || crumbs.empty())
+        return { nullptr, nullptr };
+    CNavArea *from = last_crumb.navarea ? last_crumb.navarea : map->findClosestNavSquare(g_pLocalPlayer->v_Origin);
+    CNavArea *to   = crumbs[0].navarea;
+    if (from && to && from == to)
+    {
+        to = nullptr;
+        for (size_t i = 1; i < crumbs.size(); ++i)
+            if (crumbs[i].navarea && crumbs[i].navarea != from)
+            {
+                to = crumbs[i].navarea;
+                break;
+            }
+    }
+    if (!from || !to || from == to)
+        return { nullptr, nullptr };
+    return { from, to };
+}
 
 static void blacklistStuckConnectionAndRepath(const char *reason)
 {
     if (!map || crumbs.empty())
         return;
-    CNavArea *from = last_crumb.navarea ? last_crumb.navarea : crumbs[0].navarea;
-    CNavArea *to   = crumbs[0].navarea;
+    auto [from, to] = currentStuckConnection();
     if (from && to)
     {
         int blacklist_time = clampedBlacklistTime();
@@ -1426,7 +1445,15 @@ void vischeckPath()
 
         current_center.z += PLAYER_JUMP_HEIGHT;
         next_center.z += PLAYER_JUMP_HEIGHT;
-        auto key = std::pair<CNavArea *, CNavArea *>(current_crumb.navarea, next_crumb.navarea);
+        CNavArea *from = current_crumb.navarea;
+        CNavArea *to   = next_crumb.navarea;
+        if (from == to)
+        {
+            to = (i + 2 < (int) crumbs.size()) ? crumbs[i + 2].navarea : nullptr;
+            if (!to || to == from)
+                continue;
+        }
+        auto key = std::pair<CNavArea *, CNavArea *>(from, to);
         // Check if we can pass, if not, abort pathing and mark as bad
         if (!IsPlayerPassableNavigation(current_center, next_center))
         {
@@ -1525,15 +1552,13 @@ void updateStuckTime()
     // We're stuck, add time to connection
     if (inactivity.check(*stuck_time / 2))
     {
-        CNavArea *from = last_crumb.navarea ? last_crumb.navarea : crumbs[0].navarea;
-        CNavArea *to   = crumbs[0].navarea;
-        if (!from || !to)
+        auto key = currentStuckConnection();
+        if (!key.first || !key.second)
         {
             if (inactivity.check(*stuck_time))
                 abandonPath();
             return;
         }
-        auto key = std::pair<CNavArea *, CNavArea *>(from, to);
 
         // Expires in 10 seconds
         map->connection_stuck_time[key].expire_tick = TICKCOUNT_TIMESTAMP(*stuck_expire_time);

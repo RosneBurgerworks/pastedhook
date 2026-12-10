@@ -19,4 +19,6 @@ bool DoubletapKeyBound();
 void PollDoubletapKey();
 
 bool WriteShiftMove();
+
+bool ChokeAvailable();
 }

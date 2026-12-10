@@ -30,7 +30,7 @@ constexpr const char* in_cond =
 constexpr const char* tfplayer_update_client_side_animation =
   "55 48 89 E5 41 54 49 89 FC 53 E8 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 89 C3 48 8B 00 48 89 DF FF 90 ? ? ? ? 84 C0 0F 84 ? ? ? ? 49 39 DC";
 constexpr const char* cl_move =
-  "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 81 EC 98 00 00 00 83 3D 01";
+  "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 81 EC 98 00 00 00 83 3D ? ? ? ? 01 F3 0F 11 85 68 FF FF FF";
 constexpr const char* attribute_hook_value_float =
   "55 48 89 E5 41 57 49 89 FF 41 56 41 55 41 54 53 48 89 F3 48 83 EC 58";
 constexpr const char* intro_menu_on_tick =
@@ -236,15 +236,15 @@ constexpr const char* screenspace_effects_manager =
 constexpr const char* screenspace_registration_head =
   "55 48 89 E5 41 54 49 89 F4 53 48 8B 1D ? ? ? ? 48 85 DB 75 ?";
 constexpr const char* fx_fire_bullets =
-  "55 48 89 E5 41 57 41 56 49 89 D6 41 55 41 54 49 89 FC 44 89 C7";
+  "55 48 89 E5 41 57 49 89 FF 44 89 C7 41 56 49 89 D6 41 55 41 54 45 89 C4 53 48 81 EC E8 00 00 00 8B 45 10";
 constexpr const char* write_usercmd =
   "55 48 89 E5 41 56 41 55 49 89 D5 41 54 49 89 F4 53 48 89 FB 8B 4F 10";
 constexpr const char* get_projectile_fire_setup =
-  "55 48 89 E5 41 57 45 89 C7 41 56 41 55 49 89 D5 41 54 48 8D 15";
+  "F3 0F 12 FA 55 48 89 E5 41 57 45 89 C7 41 56 49 89 CE 41 55 49 89 D5 41 54 48 8D 15 ? ? ? ? 49 89 F4 53";
 constexpr const char* calculate_charge_cap =
   "55 48 8B B7 ? ? ? ? 31 D2 B9 01 00 00 00 F3 0F 10 05 ? ? ? ? 48 89 E5 48 8D 3D ? ? ? ? E8 ? ? ? ? 48 8B 05 ? ? ? ? 8B 40 58";
 constexpr const char* get_spread_angles =
-  "55 48 89 E5 41 54 49 89 FC 53 48 83 EC 60";
+  "55 48 89 E5 41 55 41 54 49 89 FC 53 48 83 EC 58 E8 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8D 15 ? ? ? ? 31";
 constexpr const char* mark_surrounding_bounds_dirty =
   "55 48 89 E5 41 54 53 48 89 FB 48 83 EC 10 48 8B 47 08 81 88 10 02 00 00 00 40 00 00";
 constexpr const char* collision_update_partition =
@@ -262,7 +262,7 @@ constexpr const char* get_mm_ban_data =
 constexpr const char* demo_player =
   "48 8B 05 ? ? ? ? 48 8D 35 ? ? ? ? 48 89 05 ? ? ? ? 83 3B 01";
 constexpr const char* base_animating_frame_advance =
-  "80 BF DD 0B 00 00 00 0F 85 ? ? ? ? 55 48 89 E5 41 56 41 55 41 54";
+  "55 48 89 E5 41 56 41 55 41 54 53 48 83 EC 20 80 BF DD 0B 00 00 00 0F 85 ? ? ? ? 4C 8B A7 E8 0B 00 00 48";
 constexpr const char* base_player_should_interpolate =
   "48 3B 3D ? ? ? ? ? ? 55 48 89 E5 53";
 constexpr const char* tf_player_should_draw =

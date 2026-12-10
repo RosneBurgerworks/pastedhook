@@ -1,0 +1,49 @@
+<Tab name="Perfect silent" padding="6 6 6 6">
+    <Box padding="12 6 6 6" width="content" height="content" name="General">
+        <List width="170">
+            <AutoVariable width="fill" target="psilent.enable" label="Enable" tooltip="Silent aim that chokes one command so the aim angles and the real angles reach the server together. Nobody else's snapshot of you ever carries the aim angle."/>
+            <AutoVariable width="fill" target="psilent.key" label="Key" tooltip="Key which needs to be pressed to activate the action below."/>
+            <LabeledObject width="fill" label="Key mode" tooltip="Controls what the key does. Disable means always on while enabled.">
+                <Select target="psilent.key-mode">
+                    <Option name="Disable" value="0"/>
+                    <Option name="Pressed" value="1"/>
+                    <Option name="Not Pressed" value="2"/>
+                    <Option name="Toggle" value="3"/>
+                </Select>
+            </LabeledObject>
+            <AutoVariable width="fill" target="psilent.fov" label="FOV" tooltip="Restricts targeting to this angle from your real crosshair." min="0.1" max="180" step="0.5"/>
+            <AutoVariable width="fill" target="psilent.autoshoot" label="Autoshoot" tooltip="Press attack on the choked command. Off means only your own click fires, which also means the first click of a burst cannot be choked ahead of time."/>
+            <AutoVariable width="fill" target="psilent.hitbox" label="Hitbox" tooltip="Which hitbox to aim at. 0 head, 4 chest. Falls through head, chest, pelvis, origin when the bone will not read."/>
+            <AutoVariable width="fill" target="psilent.visible-only" label="Visible only" tooltip="Skip targets with no line of sight to the point being aimed at."/>
+            <AutoVariable width="fill" target="psilent.max-range" label="Max range" tooltip="Range cap in hammer units. 0 disables the limit."/>
+        </List>
+    </Box>
+    <Box padding="12 6 6 6" width="content" height="content" name="Weapon types" x="190">
+        <List width="170">
+            <AutoVariable width="fill" target="psilent.hitscan" label="Hitscan"/>
+            <AutoVariable width="fill" target="psilent.projectile" label="Projectile"/>
+            <AutoVariable width="fill" target="psilent.melee" label="Melee" tooltip="Off by default: silent non-bullet already covers melee swings."/>
+            <AutoVariable width="fill" target="psilent.extrapolate" label="Extrapolate" tooltip="Lead hitscan shots by the target's latency offset."/>
+            <AutoVariable width="fill" target="psilent.engine-prediction" label="Engine prediction" tooltip="Use the engine's prediction for projectile lead instead of the internal one."/>
+            <AutoVariable width="fill" target="psilent.buildings" label="Target buildings" tooltip="Also aim at enemy sentries, dispensers and teleporters."/>
+        </List>
+    </Box>
+    <Box padding="12 6 6 6" width="content" height="content" name="Timing" x="190">
+        <List width="170">
+            <AutoVariable width="fill" target="psilent.react-delay" label="Reaction delay" tooltip="Milliseconds to wait after acquiring a new target before the first shot."/>
+            <AutoVariable width="fill" target="psilent.react-jitter" label="Reaction jitter" tooltip="Random milliseconds added to the reaction delay, redrawn for every new target."/>
+            <AutoVariable width="fill" target="psilent.max-choke" label="Max choke" tooltip="How many commands may be choked in a row. 1 is the whole trick; higher only adds latency."/>
+            <AutoVariable width="fill" target="psilent.fallback-silent" label="Fallback silent" tooltip="When no command could be choked, aim anyway as plain silent aim. That shows the usual one tick flick to everyone else."/>
+        </List>
+    </Box>
+    <Box padding="12 6 6 6" width="content" height="content" name="Filters and scoring" x="380">
+        <List width="180">
+            <AutoVariable width="fill" target="psilent.ignore-invulnerable" label="Ignore invulnerable" tooltip="Skip ubered or bonked targets."/>
+            <AutoVariable width="fill" target="psilent.ignore-cloaked" label="Ignore cloaked" tooltip="Skip cloaked spies."/>
+            <AutoVariable width="fill" target="psilent.weight.fov" label="Weight crosshair" tooltip="Candidate score weight for the angle to the aim point. Lowest score wins." min="0" max="4" step="0.05"/>
+            <AutoVariable width="fill" target="psilent.weight.distance" label="Weight distance" tooltip="Candidate score weight for range." min="0" max="4" step="0.05"/>
+            <AutoVariable width="fill" target="psilent.weight.bone" label="Weight hitbox" tooltip="Candidate score penalty for falling back off the preferred hitbox." min="0" max="4" step="0.05"/>
+            <AutoVariable width="fill" target="psilent.debug" label="Debug" tooltip="Log every aim write. cat_psilent_status prints the choke path state and counters."/>
+        </List>
+    </Box>
+</Tab>

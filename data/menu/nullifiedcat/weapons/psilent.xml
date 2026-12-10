@@ -22,7 +22,7 @@
         <List width="170">
             <AutoVariable width="fill" target="psilent.hitscan" label="Hitscan"/>
             <AutoVariable width="fill" target="psilent.projectile" label="Projectile"/>
-            <AutoVariable width="fill" target="psilent.melee" label="Melee" tooltip="Off by default: silent non-bullet already covers melee swings."/>
+            <AutoVariable width="fill" target="psilent.melee" label="Melee" tooltip="Off by default: a melee swing is a wide trace, so snapping to a hitbox mostly shows up as an odd swing angle rather than a better hit."/>
             <AutoVariable width="fill" target="psilent.extrapolate" label="Extrapolate" tooltip="Lead hitscan shots by the target's latency offset."/>
             <AutoVariable width="fill" target="psilent.engine-prediction" label="Engine prediction" tooltip="Use the engine's prediction for projectile lead instead of the internal one."/>
             <AutoVariable width="fill" target="psilent.buildings" label="Target buildings" tooltip="Also aim at enemy sentries, dispensers and teleporters."/>

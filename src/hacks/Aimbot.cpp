@@ -5,6 +5,7 @@
  *      Author: nullifiedcat
  */
 
+#include "lagcomp.hpp"
 #include <hacks/Aimbot.hpp>
 #include <hacks/CatBot.hpp>
 #include <hacks/AntiAim.hpp>
@@ -20,6 +21,7 @@
 #include "Warp.hpp"
 #include "AntiCheatBypass.hpp"
 #include "NavBot.hpp"
+#include "hacks/AutoRocketJump.hpp"
 namespace hacks::shared::aimbot
 {
 static settings::Boolean normal_enable{ "aimbot.enable", "false" };
@@ -876,6 +878,8 @@ bool ShouldAim()
     // Check for +use
     if (current_user_cmd->buttons & IN_USE)
         return false;
+    else if (hacks::tf2::autorocketjump::isRunning())
+        return false;
     // Check if using action slot item
     else if (g_pLocalPlayer->using_action_slot_item)
         return false;
@@ -1429,14 +1433,9 @@ bool Aim(AimbotTarget_t target)
 
     if (silent && !slow_aim)
         g_pLocalPlayer->bUseSilentAngles = true;
-    // Set tick count to targets (backtrack messes with this)
-    if (!shouldBacktrack(target.ent) && nolerp && target.ent->m_IDX <= g_IEngine->GetMaxClients())
-    {
-        const int target_tick = TIME_TO_TICKS(CE_FLOAT(target.ent, netvar.m_flSimulationTime));
-        // Never emit a tick the server would reject outright.
-        if (abs(target_tick - current_user_cmd->tick_count) <= TIME_TO_TICKS(0.2f))
-            current_user_cmd->tick_count = target_tick;
-    }
+    if (!shouldBacktrack(target.ent))
+        if (auto tick = lagcomp::tickFor(target.ent))
+            current_user_cmd->tick_count = *tick;
     aimed_this_tick      = true;
     viewangles_this_tick = angles;
     // Finish function

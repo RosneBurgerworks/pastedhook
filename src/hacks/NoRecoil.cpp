@@ -4,65 +4,6 @@
  *  Created on: Dec 10, 2026
  *      Author: HappyKuro
  *
- * online: any detection = account ban, use an alt
- *
- * No recoil for manual aim.
- *
- * TF2 has no accumulating recoil pattern to learn. What it has is punch angle:
- * a weapon's AddViewKick feeds m_vecPunchAngle when it fires, damage adds to it
- * as well, the view renders with it applied, and - the part that costs hits -
- * the shot leaves along eye angles PLUS punch. That last fact is why every aim
- * path in this tree goes through GetAimAtAngles(), which subtracts
- * m_vecPunchAngle before the command is written (helpers.hpp), and why
- * BulletRayOnHitbox() adds it back before tracing. [A: shipped behaviour this
- * project's aimbot has depended on for years, not a fresh assumption]
- *
- * Manual aim never got that correction. Fire while the view is punched and the
- * bullet leaves along view+punch while the crosshair sits on the target. This
- * module writes the correction onto the commands the user fires themselves:
- *
- *     viewangles = view - punch * scale
- *
- * Stage, and why it is that one. By the time EC::CreateMoveLate runs,
- * CInput::CreateMove has already taken the command's angles for the client's
- * view, so an angle write there cannot move the crosshair - the same reason
- * nospread does its angle work at that stage. What the engine has NOT done yet
- * is write the command to the network, so the correction still reaches the
- * server. The move vector is still ours to deal with: FixMovement() rotates it
- * back against the pre-change view, otherwise the server walks us along the
- * corrected angles instead of the ones the player is holding.
- *
- * The view shake is somebody else's job and already done: visual.no-shake in
- * FrameStageNotify.cpp zeroes m_vecPunchAngle for the render and restores it
- * immediately afterwards, which is the right way round - the value is still
- * intact when this module reads it. Nothing here touches the netvar.
- *
- * Overlap. Two other things in this tree already remove punch, and subtracting
- * it twice is worse than not subtracting it at all:
- *
- *  - Any aim module that wrote this command (aimbot, psilent, autoheal,
- *    autobackstab, ...) went through GetAimAtAngles. They all run in the
- *    EC::CreateMove stage, i.e. before this one, and they all set
- *    bUseSilentAngles, so that flag plus aimbot::isAiming() is the stand-down
- *    signal.
- *  - nospread's projectile fixup subtracts (fire angles - eye angles), which is
- *    punch and spread together, at EC::CreateMoveLate / very_late - after this
- *    callback. So projectiles are skipped while shouldNoSpread(true) holds.
- *    That path never touches hitscan, so hitscan is always ours.
- *
- * Melee has no punch to correct and no angle-driven spread, so it is not
- * handled here at all.
- *
- * Units: Source degrees, QAngle order (pitch, yaw, roll), carried in a Vector
- * with the same field order. Punch is in the same space as the command's view
- * angles, so the subtraction is componentwise and no conversion happens.
- *
- * Classification: client side, the same authority silent aim rides on - the
- * server re-simulates the shot from the angles in the command. It does not
- * remove spread, crit rolls or damage falloff. Account risk: the corrected
- * angles are in the command stream where a server plugin can read them, and
- * perfect vertical consistency is itself a pattern - a ban takes the account,
- * so use an alt.
  */
 
 #include "hacks/NoRecoil.hpp"

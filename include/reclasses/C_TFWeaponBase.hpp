@@ -160,21 +160,22 @@ public:
                 return i;
         return fallback;
     }
+    inline static int CalcIsAttackCriticalHelperSlot(IClientEntity *self)
+    {
+        static int slot = -1;
+        if (slot < 0 && self)
+            slot = WeaponVtableSlot(self, sigs::ctf_weapon_base_calc_is_attack_critical, int(vtables::weapon::calc_is_attack_critical_helper));
+        return slot < 0 ? int(vtables::weapon::calc_is_attack_critical_helper) : slot;
+    }
     inline static bool CalcIsAttackCriticalHelper(IClientEntity *self)
     {
         typedef bool (*fn_t)(IClientEntity *);
-        static int slot = -1;
-        if (slot < 0)
-            slot = WeaponVtableSlot(self, sigs::ctf_weapon_base_calc_is_attack_critical, int(vtables::weapon::calc_is_attack_critical_helper));
-        return vfunc<fn_t>(self, slot, 0)(self);
+        return vfunc<fn_t>(self, CalcIsAttackCriticalHelperSlot(self), 0)(self);
     }
     inline static bool CalcIsAttackCriticalHelperNoCrits(IClientEntity *self)
     {
         typedef bool (*fn_t)(IClientEntity *);
-        static int slot = -1;
-        if (slot < 0)
-            slot = WeaponVtableSlot(self, sigs::ctf_weapon_base_melee_calc_is_attack_critical, int(vtables::weapon::calc_is_attack_critical_helper_no_crits));
-        return vfunc<fn_t>(self, slot, 0)(self);
+        return vfunc<fn_t>(self, CalcIsAttackCriticalHelperSlot(self) + 1, 0)(self);
     }
     inline static bool CanFireCriticalShot(IClientEntity *self, bool unknown1, IClientEntity *unknown2)
     {

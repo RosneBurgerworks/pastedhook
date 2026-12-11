@@ -1596,113 +1596,256 @@ bool stayNear()
     return false;
 }
 
-// Try to attack people using melee if we are in a situation where this is viable
+constexpr float MELEE_SMACK_DELAY   = 0.2f;
+constexpr float MELEE_SWING_HULL    = 18.0f;
+constexpr float MELEE_DIRECT_RANGE  = 400.0f;
+constexpr float MELEE_STEP_UP       = 18.0f;
+constexpr float MELEE_WALK_HALF     = 16.0f;
+constexpr float MELEE_WALK_HEIGHT   = 44.0f;
+constexpr float MELEE_FLOOR_STEP    = 32.0f;
+constexpr float MELEE_FLOOR_PROBE   = 72.0f;
+constexpr float MELEE_NEST_RADIUS   = 450.0f;
+constexpr float MELEE_TARGET_STICKY = 0.8f;
+constexpr int MELEE_RETARGET_MS     = 500;
+
+static CachedEntity *melee_target = nullptr;
+static Timer melee_retarget{};
+static Timer melee_cooldown{};
+static float melee_smack_at = 0.0f;
+
+static bool meleeClearLine(const Vector &from, const Vector &to)
+{
+    trace_t tr;
+    Ray_t ray;
+    ray.Init(from, to);
+    g_ITrace->TraceRay(ray, MASK_SOLID, &trace::filter_no_player, &tr);
+    return tr.fraction >= 1.0f && !tr.startsolid;
+}
+
+static bool meleeWalkStraight(const Vector &from, const Vector &to)
+{
+    if (to.z - from.z > MELEE_STEP_UP)
+        return false;
+
+    const Vector lift{ 0.0f, 0.0f, MELEE_STEP_UP };
+    trace_t tr;
+    Ray_t ray;
+    ray.Init(from + lift, to + lift, Vector{ -MELEE_WALK_HALF, -MELEE_WALK_HALF, 0.0f }, Vector{ MELEE_WALK_HALF, MELEE_WALK_HALF, MELEE_WALK_HEIGHT });
+    g_ITrace->TraceRay(ray, MASK_PLAYERSOLID, &trace::filter_no_player, &tr);
+    if (tr.startsolid || tr.fraction < 1.0f)
+        return false;
+
+    const float length   = from.AsVector2D().DistTo(to.AsVector2D());
+    const float max_drop = std::max(0.0f, from.z - to.z) + MELEE_FLOOR_PROBE;
+    for (float along = MELEE_FLOOR_STEP; along < length; along += MELEE_FLOOR_STEP)
+    {
+        const Vector point = from + (to - from) * (along / length);
+        ray.Init(point + lift, point - Vector{ 0.0f, 0.0f, max_drop });
+        g_ITrace->TraceRay(ray, MASK_PLAYERSOLID, &trace::filter_no_player, &tr);
+        if (tr.fraction >= 1.0f)
+            return false;
+    }
+    return true;
+}
+
+static bool meleeCandidate(CachedEntity *ent)
+{
+    return CE_VALID(ent) && ent->m_vecDormantOrigin() && g_pPlayerResource->isAlive(ent->m_IDX) && ent->m_bEnemy() && player_tools::shouldTarget(ent) && !IsPlayerInvisible(ent) && !IsPlayerInvulnerable(ent);
+}
+
+static CachedEntity *pickMeleeTarget(CachedEntity *nearest)
+{
+    if (melee_target && !meleeCandidate(melee_target))
+        melee_target = nullptr;
+    if (melee_target && !melee_retarget.check(MELEE_RETARGET_MS))
+        return melee_target;
+    melee_retarget.update();
+
+    const Vector feet = g_pLocalPlayer->v_Origin;
+    std::vector<std::pair<float, CachedEntity *>> candidates;
+    for (auto const &ent : entity_cache::player_cache)
+        if (meleeCandidate(ent))
+            candidates.emplace_back(feet.DistTo(*ent->m_vecDormantOrigin()), ent);
+    std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+
+    float best_cost    = FLT_MAX;
+    CachedEntity *best = nullptr;
+    for (auto const &[straight, ent] : candidates)
+    {
+        if (straight * MELEE_TARGET_STICKY >= best_cost)
+            break;
+        const float sticky = ent == melee_target ? MELEE_TARGET_STICKY : 1.0f;
+        if (straight * sticky >= best_cost)
+            continue;
+        const Vector origin = *ent->m_vecDormantOrigin();
+        float cost;
+        if (CE_GOOD(ent) && straight <= MELEE_DIRECT_RANGE && meleeWalkStraight(feet, origin))
+            cost = straight;
+        else
+            cost = navparser::NavEngine::getPathCost(feet, origin);
+        cost *= sticky;
+        if (cost < best_cost)
+        {
+            best_cost = cost;
+            best      = ent;
+        }
+    }
+    if (!best && meleeCandidate(nearest))
+        best = nearest;
+    melee_target = best;
+    return melee_target;
+}
+
+static bool meleeSwingConnects(CachedEntity *target, const Vector &eye, const Vector &target_origin, Vector &aim_point)
+{
+    const Vector &mins = EntOBBMins(RAW_ENT(target));
+    const Vector &maxs = EntOBBMaxs(RAW_ENT(target));
+    aim_point          = target_origin + (mins + maxs) * 0.5f;
+
+    const float hull  = MELEE_SWING_HULL * ATTRIB_HOOK_FLOAT(1.0f, "melee_bounds_multiplier", RAW_ENT(LOCAL_W), nullptr, true);
+    const float range = (float) re::C_TFWeaponBaseMelee::GetSwingRange(RAW_ENT(LOCAL_W));
+    const Vector box_min = target_origin + mins - Vector{ hull, hull, hull };
+    const Vector box_max = target_origin + maxs + Vector{ hull, hull, hull };
+
+    Vector dir = aim_point - eye;
+    if (dir.NormalizeInPlace() < 1.0f)
+        return true;
+
+    float enter = 0.0f;
+    float exit  = FLT_MAX;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        if (std::fabs(dir[axis]) < 1e-6f)
+        {
+            if (eye[axis] < box_min[axis] || eye[axis] > box_max[axis])
+                return false;
+            continue;
+        }
+        float near_t = (box_min[axis] - eye[axis]) / dir[axis];
+        float far_t  = (box_max[axis] - eye[axis]) / dir[axis];
+        if (near_t > far_t)
+            std::swap(near_t, far_t);
+        enter = std::max(enter, near_t);
+        exit  = std::min(exit, far_t);
+        if (enter > exit)
+            return false;
+    }
+    return enter <= range && meleeClearLine(eye, aim_point);
+}
+
+static void meleeAim(const Vector &angles)
+{
+    if (!g_pLocalPlayer->bUseSilentAngles)
+    {
+        const float delta             = DEG2RAD(current_user_cmd->viewangles.y - g_pLocalPlayer->v_OrigViewangles.y);
+        const float forward           = current_user_cmd->forwardmove;
+        const float side              = current_user_cmd->sidemove;
+        current_user_cmd->forwardmove = forward * std::cos(delta) + side * std::sin(delta);
+        current_user_cmd->sidemove    = side * std::cos(delta) - forward * std::sin(delta);
+    }
+    current_user_cmd->viewangles     = angles;
+    g_pLocalPlayer->bUseSilentAngles = true;
+}
+
+static void resetMelee()
+{
+    melee_target   = nullptr;
+    melee_smack_at = 0.0f;
+}
+
 bool meleeAttack(int slot, std::pair<CachedEntity *, float> &nearest)
 {
-    // There is no point in engaging the melee AI if we are not using melee
-    if (slot != melee || !nearest.first)
+    const auto stop = []
     {
         isVisible = false;
         if (navparser::NavEngine::current_priority == prio_melee)
             navparser::NavEngine::cancelPath();
         return false;
-    }
+    };
 
-    if (IsPlayerInvulnerable(nearest.first))
+    if (slot != melee)
     {
-        isVisible = false;
-        if (navparser::NavEngine::current_priority == prio_melee)
-            navparser::NavEngine::cancelPath();
-        return false;
+        melee_target = nullptr;
+        return stop();
     }
+    CachedEntity *target = pickMeleeTarget(nearest.first);
+    if (!target)
+        return stop();
+    const auto target_origin = target->m_vecDormantOrigin();
+    if (!target_origin)
+        return stop();
 
-    // Too high priority, so don't try
+    const Vector feet    = g_pLocalPlayer->v_Origin;
+    const float distance = feet.DistTo(*target_origin);
+    if (isEngieMode() && !melee_mode && *force_slot != melee && distance > MELEE_NEST_RADIUS)
+        return stop();
+
     if (navparser::NavEngine::current_priority > prio_melee)
         return false;
 
     auto raw_local = RAW_ENT(LOCAL_E);
-
-    // We are charging, let the charge aimbot do it's job
     if (HasCondition<TFCond_Charging>(LOCAL_E))
     {
         navparser::NavEngine::cancelPath();
         return true;
     }
 
-    static Timer melee_cooldown{};
+    const bool fresh  = CE_GOOD(target);
+    const Vector eye  = g_pLocalPlayer->v_Eye;
+    const Vector body = *target_origin + (EntOBBMins(RAW_ENT(target)) + EntOBBMaxs(RAW_ENT(target))) * 0.5f;
+    isVisible         = fresh && distance <= MELEE_DIRECT_RANGE && meleeClearLine(eye, body) && meleeWalkStraight(feet, *target_origin);
 
-    {
-        Ray_t ray;
-        trace_t trace;
-        trace::filter_default.SetSelf(raw_local);
-
-        auto hb = nearest.first->hitboxes.GetHitbox(spine_3);
-        if (hb)
-        {
-            ray.Init(g_pLocalPlayer->v_Origin + Vector{ 0, 0, 20 }, hb->center, EntOBBMins(raw_local), EntOBBMaxs(raw_local));
-            g_ITrace->TraceRay(ray, MASK_PLAYERSOLID, &trace::filter_default, &trace);
-            isVisible = (IClientEntity *) trace.m_pEnt == RAW_ENT(nearest.first);
-        }
-        else
-            isVisible = false;
-    }
-
-    // Charge aimbot things
     if (hacks::tf2::misc_aimbot::ShouldChargeAim() && re::C_BasePlayer::GetEquippedDemoShield(raw_local) && re::CTFPlayerShared::GetChargeMeter(re::CTFPlayerShared::GetPlayerShared(raw_local)) == 100.0f)
     {
-        // Distance normally covered per second by charge
         float distance_per_second = 750.0f;
-        // Apply modifiers to movespeed
-        distance_per_second = ATTRIB_HOOK_FLOAT(distance_per_second, "mult_player_movespeed_shieldrequired", raw_local, 0x0, true);
-        distance_per_second = ATTRIB_HOOK_FLOAT(distance_per_second, "mult_player_movespeed", raw_local, 0x0, true);
-        // Max is still 750.0f
-        distance_per_second = std::min(distance_per_second, 750.0f);
-        // Time spent charging
-        float seconds = 1.5f;
-        // Apply modifiers that change charge length
-        seconds = ATTRIB_HOOK_FLOAT(seconds, "mod_charge_time", RAW_ENT(LOCAL_E), 0x0, true);
-        // Total distance covered by charge
-        float total_distance = seconds * distance_per_second;
-        if (nearest.second < total_distance && isVisible)
+        distance_per_second       = ATTRIB_HOOK_FLOAT(distance_per_second, "mult_player_movespeed_shieldrequired", raw_local, 0x0, true);
+        distance_per_second       = ATTRIB_HOOK_FLOAT(distance_per_second, "mult_player_movespeed", raw_local, 0x0, true);
+        distance_per_second       = std::min(distance_per_second, 750.0f);
+        float seconds             = ATTRIB_HOOK_FLOAT(1.5f, "mod_charge_time", raw_local, 0x0, true);
+        if (distance < seconds * distance_per_second && isVisible)
         {
-            // Charge
             current_user_cmd->buttons |= IN_ATTACK2;
-            AimAt(g_pLocalPlayer->v_Eye, nearest.first->m_vecOrigin(), current_user_cmd);
+            meleeAim(GetAimAtAngles(eye, body));
             navparser::NavEngine::cancelPath();
             return true;
         }
     }
-    auto target_origin = nearest.first->m_vecDormantOrigin();
-    if (!target_origin)
+
+    if (fresh && distance <= MELEE_DIRECT_RANGE)
     {
-        isVisible = false;
-        if (navparser::NavEngine::current_priority == prio_melee)
+        const float now      = CE_INT(LOCAL_E, netvar.nTickBase) * g_GlobalVars->interval_per_tick;
+        const bool swinging  = melee_smack_at > now;
+        const float lead     = swinging ? melee_smack_at - now : MELEE_SMACK_DELAY;
+        Vector target_vel{};
+        velocity::EstimateAbsVelocity(RAW_ENT(target), target_vel);
+        target_vel.z     = 0.0f;
+        Vector local_vel = CE_VECTOR(LOCAL_E, netvar.vVelocity);
+        local_vel.z      = 0.0f;
+        const Vector target_at_smack = *target_origin + target_vel * lead;
+        const Vector eye_at_smack    = eye + local_vel * lead;
+
+        Vector aim_point;
+        const bool connects = meleeSwingConnects(target, eye_at_smack, target_at_smack, aim_point);
+        if (isVisible || connects || swinging)
+        {
+            meleeAim(GetAimAtAngles(eye, aim_point));
+            if (connects && !swinging && g_pLocalPlayer->weapon_mode == weapon_melee && CanShoot() && LOCAL_W->m_iClassID() != CL_CLASS(CTFKnife))
+            {
+                current_user_cmd->buttons |= IN_ATTACK;
+                melee_smack_at = now + MELEE_SMACK_DELAY;
+            }
+        }
+        if (isVisible)
+        {
+            WalkTo(target_at_smack);
             navparser::NavEngine::cancelPath();
-        return false;
-    }
-
-    // If we are close enough, don't even bother with using the navparser to get there
-    if (nearest.second < 400.0f && isVisible)
-    {
-        auto hb_head = nearest.first->hitboxes.GetHitbox(head);
-        if (hb_head)
-            AimAt(g_pLocalPlayer->v_Eye, hb_head->center, current_user_cmd);
-        WalkTo(*target_origin);
-        navparser::NavEngine::cancelPath();
-        return true;
-    }
-    else
-    {
-        // Don't constantly path, it's slow.
-        // The closer we are, the more we should try to path
-        if (!melee_cooldown.test_and_set(nearest.second < 400.0f ? 200 : nearest.second < 1000 ? 500 : 2000) && navparser::NavEngine::isPathing())
-            return navparser::NavEngine::current_priority == prio_melee;
-
-        // Just walk at the enemy l0l
-        if (navparser::NavEngine::navTo(*target_origin, prio_melee, true, !navparser::NavEngine::isPathing()))
             return true;
-        return false;
+        }
     }
+
+    if (!melee_cooldown.test_and_set(distance < MELEE_DIRECT_RANGE ? 200 : distance < 1000.0f ? 500 : 2000) && navparser::NavEngine::isPathing())
+        return navparser::NavEngine::current_priority == prio_melee;
+    return navparser::NavEngine::navTo(*target_origin, prio_melee, true, !navparser::NavEngine::isPathing());
 }
 
 // Basically the same as isAreaValidForStayNear, but some restrictions lifted.
@@ -2190,6 +2333,9 @@ bool doRoam()
             const Vector &center = areas[i].m_center;
             if (std::find(visited_areas.begin(), visited_areas.end(), i) != visited_areas.end())
                 continue;
+            // Islands and dead ends outside the main region: every navTo there fails
+            if (!navparser::NavEngine::isAreaReachable(&areas[i]))
+                continue;
             if (enforce_ceiling && center.z > ground_ceiling)
                 continue;
             float dz = center.z - origin.z;
@@ -2266,29 +2412,23 @@ bool escapeDanger()
         if (navparser::NavEngine::current_priority == danger && blacklist->find(target_area) == blacklist->end())
             return true;
 
-        std::vector<CNavArea *> nav_areas_ptr;
-        // Copy a ptr list (sadly cat_nav_init exists so this cannot be only done once)
+        // The 5 closest safe areas the mesh can reach; something is wrong if all of them fail
+        std::vector<std::pair<float, CNavArea *>> safe_areas;
         for (auto &nav_area : navparser::NavEngine::getNavFile()->m_areas)
-            nav_areas_ptr.push_back(&nav_area);
-
-        // Sort by distance
-        std::sort(nav_areas_ptr.begin(), nav_areas_ptr.end(), [](CNavArea *a, CNavArea *b) { return a->m_center.DistToSqr(g_pLocalPlayer->v_Origin) < b->m_center.DistToSqr(g_pLocalPlayer->v_Origin); });
-
-        int calls = 0;
-        // Try to path away
-        for (auto area : nav_areas_ptr)
         {
-            if (blacklist->find(area) == blacklist->end())
+            if (blacklist->find(&nav_area) != blacklist->end() || !navparser::NavEngine::isAreaReachable(&nav_area))
+                continue;
+            safe_areas.emplace_back(nav_area.m_center.DistToSqr(g_pLocalPlayer->v_Origin), &nav_area);
+        }
+        const size_t tries = std::min<size_t>(5, safe_areas.size());
+        std::partial_sort(safe_areas.begin(), safe_areas.begin() + tries, safe_areas.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        // Try to path away
+        for (size_t i = 0; i < tries; ++i)
+        {
+            if (navparser::NavEngine::navTo(safe_areas[i].second->m_center, danger))
             {
-                // only try the 5 closest valid areas though, something is wrong if this fails
-                calls++;
-                if (calls > 5)
-                    break;
-                if (navparser::NavEngine::navTo(area->m_center, danger))
-                {
-                    target_area = area;
-                    return true;
-                }
+                target_area = safe_areas[i].second;
+                return true;
             }
         }
     }
@@ -2543,6 +2683,7 @@ static void CreateMove()
 
 void LevelInit()
 {
+    resetMelee();
     // Make it run asap
     refresh_sniperspots_timer.last -= std::chrono::seconds(60);
     refresh_buildingspots_timer.last -= std::chrono::seconds(60);

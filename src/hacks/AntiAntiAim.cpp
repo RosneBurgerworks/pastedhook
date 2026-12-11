@@ -5,400 +5,447 @@
 #include "common.hpp"
 #include "hacks/AntiAntiAim.hpp"
 #include "sdk/dt_recv_redef.h"
-#include "velocity.hpp"
+#include <array>
+#include <cmath>
+#include <deque>
+#include <unordered_map>
 
 namespace hacks::shared::anti_anti_aim
 {
 static settings::Boolean enable{ "anti-anti-aim.enable", "false" };
 static settings::Boolean resolve_pitch{ "anti-anti-aim.pitch", "true" };
-static settings::Boolean resolve_yaw{ "anti-anti-aim.yaw", "true" };
-static settings::Boolean brute_on_miss{ "anti-anti-aim.brute-on-miss", "true" };
+static settings::Boolean learn_from_shots{ "anti-anti-aim.brute-on-miss", "true" };
 static settings::Boolean use_sniper_dot{ "anti-anti-aim.sniper-dot", "true" };
-static settings::Boolean use_attacker_hint{ "anti-anti-aim.attacker-hint", "true" };
 static settings::Boolean debug{ "anti-anti-aim.debug.enable", "false" };
 
-boost::unordered_flat_map<unsigned, brutedata> resolver_map;
-std::array<CachedEntity *, 32> sniperdot_array;
+constexpr float BUCKET_EDGE         = 89.9f;
+constexpr float EXTREME_PITCH       = 89.0f;
+constexpr float RESULT_MARGIN_MS    = 150.0f;
+constexpr float HIT_WEIGHT          = 2.708f;
+constexpr float MISS_WEIGHT         = 1.335f;
+constexpr float MEMORY              = 0.85f;
+constexpr float DOT_FRESH_SECONDS   = 0.2f;
+constexpr float DOT_MATCH_DEGREES   = 25.0f;
+constexpr float DOT_EVIDENCE_PERIOD = 2.0f;
 
-static void pushYawHistory(brutedata &data, float yaw)
+enum Candidate : int
 {
-    yaw                              = AngleNormalizeTF(yaw);
-    data.yaw_history[data.yaw_hist_index] = yaw;
-    data.yaw_hist_index              = (data.yaw_hist_index + 1) % 8;
-    if (data.yaw_hist_count < 8)
-        data.yaw_hist_count++;
-}
-
-static float yawDelta(float a, float b)
-{
-    return fabsf(AngleNormalizeTF(a - b));
-}
-
-enum yaw_class_t
-{
-    YCLASS_STATIC,
-    YCLASS_JITTER,
-    YCLASS_SPIN
+    OPPOSITE,
+    LEVEL,
+    SHOWN,
+    CANDIDATE_COUNT
 };
 
-static yaw_class_t classifyYaw(const brutedata &data)
+static const char *candidateName(int c)
 {
-    if (data.yaw_hist_count < 3)
-        return YCLASS_STATIC;
-
-    float max_step = 0.0f;
-    int flips      = 0;
-    for (int i = 0; i < data.yaw_hist_count - 1; ++i)
-    {
-        int newer = (data.yaw_hist_index - 1 - i + 16) % 8;
-        int older = (data.yaw_hist_index - 2 - i + 16) % 8;
-        float step = yawDelta(data.yaw_history[newer], data.yaw_history[older]);
-        if (step > max_step)
-            max_step = step;
-        if (step > 60.0f)
-            flips++;
-    }
-
-    if (flips >= 2 && max_step >= 70.0f)
-        return YCLASS_JITTER;
-    if (max_step >= 20.0f && flips >= 3)
-        return YCLASS_SPIN;
-    return YCLASS_STATIC;
+    return c == OPPOSITE ? "opposite" : c == LEVEL ? "level" : "shown";
 }
 
-static inline void modifyAngles()
+struct Tally
+{
+    std::array<float, CANDIDATE_COUNT> hits{};
+    std::array<float, CANDIDATE_COUNT> misses{};
+};
+
+struct PlayerState
+{
+    float raw_pitch = 0.0f;
+    int sign        = 0;
+    Tally tally[2];
+    float dot_pitch         = 0.0f;
+    float dot_time          = -1.0f;
+    float last_dot_evidence = -1.0f;
+};
+
+struct PendingShot
+{
+    uint64_t key;
+    int idx;
+    int sign;
+    int candidate;
+    Timer fired;
+    unsigned window_ms;
+};
+
+static std::unordered_map<uint64_t, PlayerState> players;
+static Tally global_tally[2];
+static std::deque<PendingShot> pending;
+static bool was_enabled = false;
+
+static RecvVarProxyFn *pitch_proxy_slot = nullptr;
+static RecvVarProxyFn original_pitch_proxy{};
+
+static inline int side(int sign)
+{
+    return sign > 0 ? 1 : 0;
+}
+
+static inline int bucketOf(float decoded)
+{
+    return decoded >= BUCKET_EDGE ? 1 : decoded <= -BUCKET_EDGE ? -1 : 0;
+}
+
+static float candidatePitch(int sign, int c)
+{
+    switch (c)
+    {
+    case OPPOSITE:
+        return -float(sign) * EXTREME_PITCH;
+    case LEVEL:
+        return 0.0f;
+    default:
+        return float(sign) * EXTREME_PITCH;
+    }
+}
+
+static int chooseCandidate(const PlayerState &ps, int sign)
+{
+    const Tally &own = ps.tally[side(sign)];
+    const Tally &all = global_tally[side(sign)];
+    std::array<float, CANDIDATE_COUNT> prior{};
+    float prior_sum = 0.0f;
+    for (int c = 0; c < CANDIDATE_COUNT; ++c)
+        prior_sum += prior[c] = (all.hits[c] + 1.0f) / (all.hits[c] + all.misses[c] + 2.0f);
+    int best         = OPPOSITE;
+    float best_score = -1e30f;
+    for (int c = 0; c < CANDIDATE_COUNT; ++c)
+    {
+        const float score = std::log(prior[c] / prior_sum) + HIT_WEIGHT * own.hits[c] - MISS_WEIGHT * own.misses[c];
+        if (score > best_score + 1e-4f)
+        {
+            best_score = score;
+            best       = c;
+        }
+    }
+    return best;
+}
+
+static bool dotFresh(const PlayerState &ps)
+{
+    const float now = g_GlobalVars->curtime;
+    return use_sniper_dot && ps.dot_time >= 0.0f && ps.dot_time <= now && now - ps.dot_time <= DOT_FRESH_SECONDS;
+}
+
+static float resolvedPitch(const PlayerState &ps)
+{
+    if (dotFresh(ps))
+        return ps.dot_pitch;
+    return candidatePitch(ps.sign, chooseCandidate(ps, ps.sign));
+}
+
+static uint64_t keyFor(CachedEntity *ent)
+{
+    if (!ent || !ent->player_info)
+        return 0;
+    if (ent->player_info->friendsID)
+        return ent->player_info->friendsID;
+    if (ent->player_info->userID > 0)
+        return (uint64_t(1) << 32) | uint32_t(ent->player_info->userID);
+    return 0;
+}
+
+static const char *nameOf(CachedEntity *ent)
+{
+    return ent && ent->player_info ? ent->player_info->name : "?";
+}
+
+static void forgetOld(PlayerState &ps, int sign)
+{
+    Tally &own = ps.tally[side(sign)];
+    for (int c = 0; c < CANDIDATE_COUNT; ++c)
+    {
+        own.hits[c] *= MEMORY;
+        own.misses[c] *= MEMORY;
+    }
+}
+
+static void record(PlayerState &ps, int sign, int candidate, bool hit)
+{
+    if (hit)
+    {
+        ps.tally[side(sign)].hits[candidate] += 1.0f;
+        global_tally[side(sign)].hits[candidate] += 1.0f;
+    }
+    else
+    {
+        ps.tally[side(sign)].misses[candidate] += 1.0f;
+        global_tally[side(sign)].misses[candidate] += 1.0f;
+    }
+}
+
+static void pitchProxy(const CRecvProxyData *data, void *entity, void *out)
+{
+    const float decoded = data->m_Value.m_Float;
+    *(float *) out      = decoded;
+    if (!enable || !resolve_pitch)
+        return;
+    CachedEntity *ent = ENTITY(EntIndex((IClientEntity *) entity));
+    if (CE_INVALID(ent) || !ent->m_bEnemy())
+        return;
+    const uint64_t key = keyFor(ent);
+    if (!key)
+        return;
+    PlayerState &ps = players[key];
+    ps.raw_pitch    = decoded;
+    ps.sign         = bucketOf(decoded);
+    if (ps.sign)
+        *(float *) out = resolvedPitch(ps);
+}
+
+static void applyAll()
 {
     for (auto const &player : entity_cache::player_cache)
     {
-        if (CE_BAD(player) || !player->player_info || !player->m_bAlivePlayer() || !player->m_bEnemy() || !player->player_info->friendsID)
+        if (CE_BAD(player) || !player->m_bAlivePlayer() || !player->m_bEnemy())
             continue;
-        auto &data  = resolver_map[player->player_info->friendsID];
-        auto &angle = CE_VECTOR(player, netvar.m_angEyeAngles);
-        angle.x     = data.new_angle.x;
-        angle.y     = data.new_angle.y;
+        const uint64_t key = keyFor(player);
+        if (!key)
+            continue;
+        auto it = players.find(key);
+        if (it == players.end() || !it->second.sign)
+            continue;
+        CE_VECTOR(player, netvar.m_angEyeAngles).x = resolvedPitch(it->second);
     }
 }
 
-static inline void CreateMove()
+static void restoreAll()
 {
-    sniperdot_array.fill(0);
-    for (auto &dot_ent : entity_cache::valid_ents)
+    for (auto const &player : entity_cache::player_cache)
     {
-        if (dot_ent->m_iClassID() != CL_CLASS(CSniperDot))
+        if (CE_BAD(player))
             continue;
-        auto ent_idx = HandleToIDX(CE_INT(dot_ent, netvar.m_hOwnerEntity));
-        if (IDX_BAD(ent_idx) || ent_idx <= 0 || ent_idx > (int) sniperdot_array.size())
-            continue;
-        sniperdot_array[ent_idx - 1] = dot_ent;
+        const uint64_t key = keyFor(player);
+        auto it            = key ? players.find(key) : players.end();
+        if (it != players.end() && it->second.sign)
+            CE_VECTOR(player, netvar.m_angEyeAngles).x = it->second.raw_pitch;
     }
+}
+
+static void updateSniperDots()
+{
+    if (!use_sniper_dot)
+        return;
+    std::array<CachedEntity *, PLAYER_ARRAY_SIZE> dot_of{};
+    for (auto &dot : entity_cache::valid_ents)
+    {
+        if (dot->m_iClassID() != CL_CLASS(CSniperDot))
+            continue;
+        const int owner = HandleToIDX(CE_INT(dot, netvar.m_hOwnerEntity));
+        if (owner > 0 && owner < PLAYER_ARRAY_SIZE)
+            dot_of[owner] = dot;
+    }
+    const float now = g_GlobalVars->curtime;
+    for (auto const &player : entity_cache::player_cache)
+    {
+        if (CE_BAD(player) || !player->m_bAlivePlayer() || !player->m_bEnemy() || player->m_IDX <= 0 || player->m_IDX >= PLAYER_ARRAY_SIZE)
+            continue;
+        CachedEntity *dot = dot_of[player->m_IDX];
+        if (!dot)
+            continue;
+        const uint64_t key = keyFor(player);
+        if (!key)
+            continue;
+        PlayerState &ps = players[key];
+        Vector to_dot = dot->m_vecOrigin() - re::C_BasePlayer::GetEyePosition(RAW_ENT(player));
+        Vector angles;
+        VectorAngles(to_dot, angles);
+        ps.dot_pitch = AngleNormalizeTF(angles.x);
+        ps.dot_time  = now;
+
+        if (!learn_from_shots || !ps.sign || (ps.last_dot_evidence >= 0.0f && ps.last_dot_evidence <= now && now - ps.last_dot_evidence < DOT_EVIDENCE_PERIOD))
+            continue;
+        int match       = -1;
+        float match_gap = DOT_MATCH_DEGREES;
+        for (int c = 0; c < CANDIDATE_COUNT; ++c)
+        {
+            const float gap = std::fabs(candidatePitch(ps.sign, c) - ps.dot_pitch);
+            if (gap < match_gap)
+            {
+                match_gap = gap;
+                match     = c;
+            }
+        }
+        if (match < 0)
+            continue;
+        ps.last_dot_evidence = now;
+        forgetOld(ps, ps.sign);
+        for (int c = 0; c < CANDIDATE_COUNT; ++c)
+            record(ps, ps.sign, c, c == match);
+        if (debug)
+            logging::Info("AAA: %s's dot shows pitch %.1f behind %+d: %s", nameOf(player), ps.dot_pitch, ps.sign * 90, candidateName(match));
+    }
+}
+
+static void scoreShot(const PendingShot &shot, bool hit_head, const char *how)
+{
+    auto it = players.find(shot.key);
+    if (it == players.end())
+        return;
+    forgetOld(it->second, shot.sign);
+    record(it->second, shot.sign, shot.candidate, hit_head);
+    if (debug)
+        logging::Info("AAA: shot at #%d behind %+d with %s: %s, next %s", shot.idx, shot.sign * 90, candidateName(shot.candidate), how, candidateName(chooseCandidate(it->second, shot.sign)));
+}
+
+static void expireShots()
+{
+    while (!pending.empty() && pending.front().fired.check(pending.front().window_ms))
+    {
+        const PendingShot shot = pending.front();
+        pending.pop_front();
+        CachedEntity *ent = ENTITY(shot.idx);
+        if (CE_BAD(ent) || !ent->m_bAlivePlayer() || keyFor(ent) != shot.key)
+            continue;
+        scoreShot(shot, false, "missed");
+    }
+}
+
+void onShot(int target_idx, bool aimed_at_head)
+{
+    if (!enable || !resolve_pitch || !learn_from_shots || !aimed_at_head)
+        return;
+    if (CE_BAD(LOCAL_E) || CE_BAD(LOCAL_W) || !g_pLocalPlayer->bZoomed)
+        return;
+    const int weapon_class = LOCAL_W->m_iClassID();
+    if (weapon_class != CL_CLASS(CTFSniperRifle) && weapon_class != CL_CLASS(CTFSniperRifleDecap))
+        return;
+    if (re::CTFPlayerShared::IsCritBoosted(re::CTFPlayerShared::GetPlayerShared(RAW_ENT(LOCAL_E))))
+        return;
+    CachedEntity *ent = ENTITY(target_idx);
+    if (CE_BAD(ent) || !ent->m_bAlivePlayer() || !ent->m_bEnemy())
+        return;
+    const uint64_t key = keyFor(ent);
+    auto it            = key ? players.find(key) : players.end();
+    if (it == players.end() || !it->second.sign || dotFresh(it->second))
+        return;
+
+    unsigned window = 200u + unsigned(RESULT_MARGIN_MS);
+    if (auto *channel = g_IEngine->GetNetChannelInfo())
+        window = unsigned((channel->GetLatency(FLOW_OUTGOING) + channel->GetLatency(FLOW_INCOMING)) * 1000.0f + RESULT_MARGIN_MS);
+    PendingShot shot{ key, target_idx, it->second.sign, chooseCandidate(it->second, it->second.sign), Timer{}, window };
+    shot.fired.update();
+    pending.push_back(shot);
+    while (pending.size() > 16)
+        pending.pop_front();
+}
+
+void onHurt(int victim_idx, bool crit)
+{
+    for (auto it = pending.begin(); it != pending.end(); ++it)
+    {
+        if (it->idx != victim_idx)
+            continue;
+        const PendingShot shot = *it;
+        pending.erase(it);
+        scoreShot(shot, crit, crit ? "headshot" : "body hit");
+        return;
+    }
+}
+
+static void CreateMove()
+{
+    if (!enable)
+        return;
+    updateSniperDots();
+    expireShots();
 }
 
 void frameStageNotify(ClientFrameStage_t stage)
 {
-#if !ENABLE_TEXTMODE
-    if (!enable || !g_IEngine->IsInGame())
+    if (stage != FRAME_NET_UPDATE_POSTDATAUPDATE_START || !g_IEngine->IsInGame())
         return;
-    if (stage == FRAME_NET_UPDATE_POSTDATAUPDATE_START)
-        modifyAngles();
+    if (!enable || !resolve_pitch)
+    {
+        if (was_enabled)
+            restoreAll();
+        was_enabled = false;
+        return;
+    }
+    was_enabled = true;
+    applyAll();
+}
+
+#if ENABLE_TEXTMODE
+static void TextmodeApply()
+{
+    frameStageNotify(FRAME_NET_UPDATE_POSTDATAUPDATE_START);
+}
 #endif
+
+void levelInit()
+{
+    players.clear();
+    pending.clear();
 }
 
-static const float yaw_resolves[] = { 0.0f, 180.0f, 90.0f, -90.0f, 45.0f, -45.0f, 135.0f, -135.0f, 65.0f, -65.0f };
-
-static float resolveAngleYaw(float angle, brutedata &brute, CachedEntity *ent)
+static void hookPitchProxy()
 {
-    brute.original_angle.y = angle;
-    angle                  = AngleNormalizeTF(angle);
-    pushYawHistory(brute, angle);
-
-    if (!resolve_yaw)
+    for (auto *client_class = g_IBaseClient->GetAllClasses(); client_class; client_class = client_class->m_pNext)
     {
-        brute.new_angle.y = angle;
-        return angle;
-    }
-
-    if (use_attacker_hint && brute.has_attacker_hint && brute.brutenum == 0)
-    {
-        brute.new_angle.y = AngleNormalizeTF(brute.attacker_hint_yaw);
-        return brute.new_angle.y;
-    }
-
-    const yaw_class_t kind = classifyYaw(brute);
-    float resolved         = angle;
-
-    if (kind == YCLASS_SPIN)
-    {
-        int entry = brute.brutenum % 2;
-        resolved  = AngleNormalizeTF(angle + (entry ? 0.0f : 180.0f));
-    }
-    else if (kind == YCLASS_JITTER)
-    {
-        float a = angle;
-        float b = angle;
-        if (brute.yaw_hist_count >= 2)
+        if (strcmp(client_class->m_pRecvTable->m_pNetTableName, "DT_TFPlayer"))
+            continue;
+        for (int i = 0; i < client_class->m_pRecvTable->m_nProps; ++i)
         {
-            int last = (brute.yaw_hist_index + 7) % 8;
-            int prev = (brute.yaw_hist_index + 6) % 8;
-            a        = brute.yaw_history[last];
-            b        = brute.yaw_history[prev];
-        }
-        resolved = (brute.brutenum % 2) ? a : b;
-    }
-    else
-    {
-        int extras = 0;
-        float extra[2]{};
-        if (ent && CE_GOOD(ent) && velocity::EstimateAbsVelocity)
-        {
-            Vector vel;
-            velocity::EstimateAbsVelocity(RAW_ENT(ent), vel);
-            if (vel.Length2D() > 50.0f)
+            auto *prop = (RecvPropRedef *) &client_class->m_pRecvTable->m_pProps[i];
+            if (strcmp(prop->m_pVarName, "tfnonlocaldata") || !prop->m_pDataTable)
+                continue;
+            for (int j = 0; j < prop->m_pDataTable->m_nProps; ++j)
             {
-                Vector move_ang;
-                Vector fwd = vel;
-                VectorAngles(fwd, move_ang);
-                extra[extras++] = AngleNormalizeTF(move_ang.y - angle);
-                extra[extras++] = AngleNormalizeTF(move_ang.y + 180.0f - angle);
-            }
-        }
-
-        const int table_n = int(sizeof(yaw_resolves) / sizeof(yaw_resolves[0]));
-        int stage         = brute.brutenum;
-        if (stage < extras)
-            resolved = AngleNormalizeTF(angle + extra[stage]);
-        else
-        {
-            int entry = (stage - extras) % table_n;
-            resolved  = AngleNormalizeTF(angle + yaw_resolves[entry]);
-        }
-    }
-
-    brute.new_angle.y = resolved;
-    return resolved;
-}
-
-static CachedEntity *sniperDotFor(CachedEntity *ent)
-{
-    if (!use_sniper_dot || !ent)
-        return nullptr;
-
-    auto weapon_id = HandleToIDX(CE_INT(ent, netvar.hActiveWeapon));
-    if (!IDX_GOOD(weapon_id))
-        return nullptr;
-
-    auto weapon_ent = ENTITY(weapon_id);
-    if (CE_BAD(weapon_ent))
-        return nullptr;
-    if (weapon_ent->m_iClassID() != CL_CLASS(CTFSniperRifle) && weapon_ent->m_iClassID() != CL_CLASS(CTFSniperRifleDecap) && weapon_ent->m_iClassID() != CL_CLASS(CTFSniperRifleClassic))
-        return nullptr;
-
-    if (ent->m_IDX < 1 || ent->m_IDX > (int) sniperdot_array.size())
-        return nullptr;
-
-    CachedEntity *sniper_dot = sniperdot_array[ent->m_IDX - 1];
-    if (CE_BAD(sniper_dot) || sniper_dot->m_iClassID() != CL_CLASS(CSniperDot))
-        return nullptr;
-    return sniper_dot;
-}
-
-static float resolveAnglePitch(float angle, brutedata &brute, CachedEntity *ent)
-{
-    brute.original_angle.x = angle;
-
-    if (CachedEntity *sniper_dot = sniperDotFor(ent))
-    {
-        auto dot_origin = sniper_dot->m_vecOrigin();
-        auto eye_origin = re::C_BasePlayer::GetEyePosition(RAW_ENT(ent));
-        Vector diff     = dot_origin - eye_origin;
-        Vector angles;
-        VectorAngles(diff, angles);
-        brute.new_angle.x = angles.x;
-        return angles.x;
-    }
-
-    if (!resolve_pitch)
-    {
-        brute.new_angle.x = angle;
-        return angle;
-    }
-
-    float resolved = AngleNormalizePitchVisual(angle);
-
-    if (brute.brutenum > 0 && (brute.brutenum % 3) == 2)
-        resolved = (resolved >= 0.0f) ? -89.0f : 89.0f;
-
-    brute.new_angle.x = resolved;
-    return resolved;
-}
-
-void increaseBruteNum(int idx)
-{
-    if (!brute_on_miss)
-        return;
-    auto ent = ENTITY(idx);
-    if (CE_BAD(ent) || !ent->player_info || !ent->player_info->friendsID)
-        return;
-    auto &data = hacks::shared::anti_anti_aim::resolver_map[ent->player_info->friendsID];
-    if (data.hits_in_a_row >= 4)
-        data.hits_in_a_row = 2;
-    else if (data.hits_in_a_row >= 2)
-        data.hits_in_a_row = 0;
-    else
-    {
-        data.brutenum++;
-        if (debug)
-            logging::Info("AAA: Brutenum for entity %i increased to %i", idx, data.brutenum);
-        data.hits_in_a_row = 0;
-        auto &angle        = CE_VECTOR(ent, netvar.m_angEyeAngles);
-        angle.x            = resolveAnglePitch(data.original_angle.x, data, ent);
-        angle.y            = resolveAngleYaw(data.original_angle.y, data, ent);
-        data.new_angle.x   = angle.x;
-        data.new_angle.y   = angle.y;
-    }
-}
-
-static void pitchHook(const CRecvProxyData *pData, void *pStruct, void *pOut)
-{
-    float flPitch      = pData->m_Value.m_Float;
-    float *flPitch_out = (float *) pOut;
-
-    if (!enable)
-    {
-        *flPitch_out = flPitch;
-        return;
-    }
-
-    auto client_ent   = (IClientEntity *) (pStruct);
-    CachedEntity *ent = ENTITY(EntIndex(client_ent));
-    if (CE_GOOD(ent) && ent->player_info)
-        *flPitch_out = resolveAnglePitch(flPitch, resolver_map[ent->player_info->friendsID], ent);
-    else
-        *flPitch_out = flPitch;
-}
-
-static void yawHook(const CRecvProxyData *pData, void *pStruct, void *pOut)
-{
-    float flYaw      = pData->m_Value.m_Float;
-    float *flYaw_out = (float *) pOut;
-
-    if (!enable)
-    {
-        *flYaw_out = flYaw;
-        return;
-    }
-
-    auto client_ent   = (IClientEntity *) (pStruct);
-    CachedEntity *ent = ENTITY(EntIndex(client_ent));
-    if (CE_GOOD(ent) && ent->player_info)
-        *flYaw_out = resolveAngleYaw(flYaw, resolver_map[ent->player_info->friendsID], ent);
-    else
-        *flYaw_out = flYaw;
-}
-
-static RecvVarProxyFn *original_ptrX;
-static RecvVarProxyFn original_ProxyFnX;
-static RecvVarProxyFn *original_ptrY;
-static RecvVarProxyFn original_ProxyFnY;
-
-static void hook()
-{
-    auto pClass = g_IBaseClient->GetAllClasses();
-    while (pClass)
-    {
-        const char *pszName = pClass->m_pRecvTable->m_pNetTableName;
-        if (!strcmp(pszName, "DT_TFPlayer"))
-        {
-            for (int i = 0; i < pClass->m_pRecvTable->m_nProps; ++i)
-            {
-                RecvPropRedef *pProp1 = (RecvPropRedef *) &(pClass->m_pRecvTable->m_pProps[i]);
-                if (!pProp1)
+                auto *inner = (RecvPropRedef *) &prop->m_pDataTable->m_pProps[j];
+                if (strcmp(inner->m_pVarName, "m_angEyeAngles[0]"))
                     continue;
-                const char *pszName2 = pProp1->m_pVarName;
-                if (!strcmp(pszName2, "tfnonlocaldata"))
-                    for (int j = 0; j < pProp1->m_pDataTable->m_nProps; j++)
-                    {
-                        RecvPropRedef *pProp2 = (RecvPropRedef *) &(pProp1->m_pDataTable->m_pProps[j]);
-                        if (!pProp2)
-                            continue;
-                        const char *name = pProp2->m_pVarName;
-
-                        if (!strcmp(name, "m_angEyeAngles[0]"))
-                        {
-                            original_ptrX     = &pProp2->m_ProxyFn;
-                            original_ProxyFnX = pProp2->m_ProxyFn;
-                            pProp2->m_ProxyFn = pitchHook;
-                        }
-                        if (!strcmp(name, "m_angEyeAngles[1]"))
-                        {
-                            original_ptrY     = &pProp2->m_ProxyFn;
-                            original_ProxyFnY = pProp2->m_ProxyFn;
-                            pProp2->m_ProxyFn = yawHook;
-                        }
-                    }
+                pitch_proxy_slot     = &inner->m_ProxyFn;
+                original_pitch_proxy = inner->m_ProxyFn;
+                inner->m_ProxyFn     = pitchProxy;
+                return;
             }
         }
-        pClass = pClass->m_pNext;
     }
+    logging::Info("AAA: DT_TFPlayer.tfnonlocaldata.m_angEyeAngles[0] not found, resolver inactive");
 }
 
-static void shutdown()
-{
-    *original_ptrX = original_ProxyFnX;
-    *original_ptrY = original_ProxyFnY;
-}
-
-class HurtListener : public IGameEventListener
-{
-public:
-    void FireGameEvent(KeyValues *event) override
-    {
-        if (!enable || !use_attacker_hint || !event)
-            return;
-        const char *name = event->GetName();
-        if (!name || strcmp("player_hurt", name))
-            return;
-
-        const int local = g_IEngine->GetLocalPlayer();
-        const int victim  = GetPlayerForUserID(event->GetInt("userid"));
-        const int attacker = GetPlayerForUserID(event->GetInt("attacker"));
-        if (victim != local || attacker == local || attacker <= 0)
-            return;
-
-        auto ent = ENTITY(attacker);
-        if (CE_BAD(ent) || !ent->player_info || !ent->player_info->friendsID)
-            return;
-
-        Vector to_us = g_pLocalPlayer->v_Eye - re::C_BasePlayer::GetEyePosition(RAW_ENT(ent));
-        Vector ang;
-        VectorAngles(to_us, ang);
-        auto &data            = resolver_map[ent->player_info->friendsID];
-        data.has_attacker_hint = true;
-        data.attacker_hint_yaw = ang.y;
-        data.brutenum          = 0;
-        if (debug)
-            logging::Info("AAA: attacker hint yaw %.1f for %i", ang.y, attacker);
-    }
-};
-
-static HurtListener &hurtListener()
-{
-    static HurtListener l{};
-    return l;
-}
+static CatCommand status("resolver_status", "Print what the resolver has learnt",
+                         []()
+                         {
+                             for (int s = 0; s < 2; ++s)
+                             {
+                                 const Tally &t = global_tally[s];
+                                 logging::Info("AAA: all players behind %+d: opposite %.0f/%.0f, level %.0f/%.0f, shown %.0f/%.0f (hits/misses)", s ? 90 : -90, t.hits[0], t.misses[0], t.hits[1], t.misses[1], t.hits[2], t.misses[2]);
+                             }
+                             for (auto const &player : entity_cache::player_cache)
+                             {
+                                 if (CE_BAD(player) || !player->m_bEnemy())
+                                     continue;
+                                 const uint64_t key = keyFor(player);
+                                 auto it            = key ? players.find(key) : players.end();
+                                 if (it == players.end())
+                                     continue;
+                                 const PlayerState &ps = it->second;
+                                 if (!ps.sign)
+                                     continue;
+                                 logging::Info("AAA: #%d %s shows %+.0f, using %s (%.1f)", player->m_IDX, nameOf(player), ps.raw_pitch, dotFresh(ps) ? "sniper dot" : candidateName(chooseCandidate(ps, ps.sign)), resolvedPitch(ps));
+                             }
+                         });
 
 static InitRoutine init(
     []()
     {
-        hook();
-        g_IGameEventManager->AddListener(&hurtListener(), false);
-        EC::Register(EC::Shutdown, shutdown, "antiantiaim_shutdown");
-        EC::Register(
-            EC::Shutdown, []() { g_IGameEventManager->RemoveListener(&hurtListener()); }, "antiantiaim_hurt_shutdown");
+        hookPitchProxy();
         EC::Register(EC::CreateMove, CreateMove, "cm_antiantiaim");
         EC::Register(EC::CreateMoveWarp, CreateMove, "cmw_antiantiaim");
 #if ENABLE_TEXTMODE
-        EC::Register(EC::CreateMove, modifyAngles, "cm_textmodeantiantiaim");
-        EC::Register(EC::CreateMoveWarp, modifyAngles, "cmw_textmodeantiantiaim");
+        EC::Register(EC::CreateMove, TextmodeApply, "cm_textmodeantiantiaim");
+        EC::Register(EC::CreateMoveWarp, TextmodeApply, "cmw_textmodeantiantiaim");
 #endif
+        EC::Register(
+            EC::Shutdown,
+            []()
+            {
+                if (pitch_proxy_slot)
+                    *pitch_proxy_slot = original_pitch_proxy;
+                if (g_IEngine && g_IEngine->IsInGame())
+                    restoreAll();
+            },
+            "antiantiaim_shutdown");
     });
-} // namespace hacks::shared::anti_anti_aim
+}

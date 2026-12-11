@@ -109,13 +109,11 @@
     </Box>
     <Box padding="12 6 6 6" width="content" height="content" name="Resolver" x="364">
         <List width="160">
-            <AutoVariable width="fill" target="anti-anti-aim.enable" label="Enable" tooltip="Resolve enemy antiaim using game angle wrap, sniper dots, and yaw brute."/>
-            <AutoVariable width="fill" target="anti-anti-aim.pitch" label="Resolve pitch" tooltip="Unwrap networked pitch the same way anim state does (AngleNormalize, then ±90)."/>
-            <AutoVariable width="fill" target="anti-anti-aim.yaw" label="Resolve yaw" tooltip="Brute common fake-yaw offsets and classify spin/jitter."/>
-            <AutoVariable width="fill" target="anti-anti-aim.brute-on-miss" label="Brute on miss"/>
-            <AutoVariable width="fill" target="anti-anti-aim.sniper-dot" label="Use sniper dots"/>
-            <AutoVariable width="fill" target="anti-anti-aim.attacker-hint" label="Attacker hint" tooltip="When someone damages you, treat their aim as toward you."/>
-            <AutoVariable width="fill" target="anti-anti-aim.debug.enable" label="Debug log"/>
+            <AutoVariable width="fill" target="anti-anti-aim.enable" label="Enable" tooltip="Find where enemies using fake pitch really have their head. Players without anti-aim are never touched."/>
+            <AutoVariable width="fill" target="anti-anti-aim.pitch" label="Resolve pitch" tooltip="Enemies whose pitch arrives as exactly straight up or down are faking it: aim at their real pitch (opposite, level or as shown, whichever hits)."/>
+            <AutoVariable width="fill" target="anti-anti-aim.brute-on-miss" label="Learn from shots" tooltip="Scoped sniper headshots, body hits and misses on faking players pick which pitch to use, per player and across players."/>
+            <AutoVariable width="fill" target="anti-anti-aim.sniper-dot" label="Use sniper dots" tooltip="A faking sniper's dot shows their real pitch: use it while they are scoped, and learn from it."/>
+            <AutoVariable width="fill" target="anti-anti-aim.debug.enable" label="Debug log" tooltip="Log each resolved shot and dot reading. cat_resolver_status prints what has been learnt."/>
         </List>
     </Box>
     <Box padding="12 6 6 6" name="Anti-resolver" width="content" height="content" x="364">

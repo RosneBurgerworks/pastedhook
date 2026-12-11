@@ -5,6 +5,7 @@
 #include "DetourHook.hpp"
 
 #include <vstdlib/random.h>
+#include <mutex>
 
 boost::unordered_flat_map<int, int> command_number_mod{};
 
@@ -772,6 +773,8 @@ static std::array<rgba_t, 32> crit_strings_colors{ colors::empty };
 
 void AddCritString(const std::string &string, const rgba_t &color)
 {
+    if (crit_strings_count >= crit_strings.size())
+        return;
     crit_strings[crit_strings_count]        = string;
     crit_strings_colors[crit_strings_count] = color;
     ++crit_strings_count;
@@ -791,7 +794,6 @@ void DrawCritStrings()
     crit_strings_count = 0;
 }
 
-// Text with a 1px shadow so it stays readable over bright map geometry
 static void shadowedString(float x, float y, const rgba_t &color, const std::string &text)
 {
     draw::String(int(x + 1.0f), int(y + 1.0f), rgba_t(0.0f, 0.0f, 0.0f, 0.7f), text.c_str(), *fonts::esp);
@@ -802,7 +804,6 @@ static float espTextWidth(const std::string &text)
 {
     float width = 0.0f, height = 0.0f;
     fonts::esp->stringSize(text, &width, &height);
-    // The font may not be built yet on the first frames
     return width > 0.0f ? width : float(text.size()) * 7.0f;
 }
 
@@ -811,75 +812,97 @@ static std::string countLabel(int count, const char *noun)
     return std::to_string(count) + " " + noun + (count == 1 ? "" : "s");
 }
 
-// Bucket meter: a panel with the crit count, the bucket bar and a status line.
-// The bar sits at crit.bar-x/y and is 2*size wide, size/5 tall, as before.
-static void DrawCritMeter(IClientEntity *wep, bool melee_wep, bool can_crit, float bucket, float last_rapid_fire_crit_check, const std::pair<float, float> &crit_mult_info)
+struct CritMeterState
 {
-    if (!fonts::esp)
-        return;
+    std::string crit_count;
+    rgba_t crit_count_color;
+    std::string status;
+    rgba_t status_color;
+    std::string bucket_text;
+    rgba_t fill_color;
+    bool blocked          = false;
+    float fill            = 0.0f;
+    float after_next_crit = 0.0f;
+};
 
-    // Same palette as the menu theme; fill colours keep their meaning
-    constexpr rgba_t panel_fill    = colors::FromRGBA8(0x1a, 0x1c, 0x1e, 235);
-    constexpr rgba_t panel_border  = colors::FromRGBA8(0x3c, 0x3e, 0x40, 255);
-    constexpr rgba_t track_color   = colors::FromRGBA8(0x29, 0x2b, 0x2d, 255);
-    constexpr rgba_t title_color   = colors::FromRGBA8(0xe8, 0xea, 0xec, 255);
-    constexpr rgba_t value_color   = colors::FromRGBA8(0xe8, 0xe8, 0xe9, 255);
-    constexpr rgba_t ready_color   = colors::FromRGBA8(0x53, 0xbc, 0x31, 255);
-    constexpr rgba_t forcing_color = colors::FromRGBA8(0x34, 0xeb, 0xae, 255);
-    constexpr rgba_t pending_color = colors::FromRGBA8(0xff, 0xa5, 0x3c, 255);
-    constexpr rgba_t blocked_color = colors::red_s;
+struct CritDrawState
+{
+    std::vector<std::pair<std::string, rgba_t>> lines;
+    bool has_meter = false;
+    CritMeterState meter;
+};
 
+static std::mutex crit_draw_mutex;
+static CritDrawState crit_draw_state;
+static Timer crit_draw_stamp{};
+
+constexpr rgba_t meter_panel_fill    = colors::FromRGBA8(0x1a, 0x1c, 0x1e, 235);
+constexpr rgba_t meter_panel_border  = colors::FromRGBA8(0x3c, 0x3e, 0x40, 255);
+constexpr rgba_t meter_track_color   = colors::FromRGBA8(0x29, 0x2b, 0x2d, 255);
+constexpr rgba_t meter_title_color   = colors::FromRGBA8(0xe8, 0xea, 0xec, 255);
+constexpr rgba_t meter_value_color   = colors::FromRGBA8(0xe8, 0xe8, 0xe9, 255);
+constexpr rgba_t meter_ready_color   = colors::FromRGBA8(0x53, 0xbc, 0x31, 255);
+constexpr rgba_t meter_forcing_color = colors::FromRGBA8(0x34, 0xeb, 0xae, 255);
+constexpr rgba_t meter_pending_color = colors::FromRGBA8(0xff, 0xa5, 0x3c, 255);
+constexpr rgba_t meter_blocked_color = colors::red_s;
+
+static void BuildMeterState(CritMeterState &m, IClientEntity *wep, bool melee_wep, bool can_crit, float bucket, float last_rapid_fire_crit_check, const std::pair<float, float> &crit_mult_info)
+{
     const bool forcing        = shouldCrit();
     const bool damage_blocked = crit_mult_info.first > crit_mult_info.second && !melee_wep;
-    const bool blocked        = is_out_of_sync || damage_blocked || !can_crit;
+    m.blocked                 = is_out_of_sync || damage_blocked || !can_crit;
 
-    rgba_t fill_color = forcing ? forcing_color : ready_color;
+    m.fill_color = forcing ? meter_forcing_color : meter_ready_color;
     if (!can_crit)
-        fill_color = blocked_color;
+        m.fill_color = meter_blocked_color;
 
-    // How full the bucket is now, and what is left after the next crit
-    const float cap        = getBucketCap();
-    const float fill       = std::clamp(bucket / cap, 0.0f, 1.0f);
-    float after_next_crit  = std::min(bucket + added_per_shot, cap) - getWithdrawAmount(wep, melee_wep);
-    after_next_crit        = std::clamp(after_next_crit / cap, 0.0f, 1.0f);
+    const float cap       = getBucketCap();
+    m.fill                = std::clamp(bucket / cap, 0.0f, 1.0f);
+    float after_next_crit = std::min(bucket + added_per_shot, cap) - getWithdrawAmount(wep, melee_wep);
+    m.after_next_crit     = std::clamp(after_next_crit / cap, 0.0f, 1.0f);
 
-    std::string status;
-    rgba_t status_color = pending_color;
-    if (blocked)
+    m.status_color = meter_pending_color;
+    if (m.blocked)
     {
         if (is_out_of_sync)
         {
-            status       = "Out of sync";
-            status_color = blocked_color;
+            m.status       = "Out of sync";
+            m.status_color = meter_blocked_color;
         }
         else if (crit_banned && !melee_wep)
-            status = std::to_string(int(std::ceil(std::max(0.0f, damage_til_flip)))) + " damage until crit";
+            m.status = std::to_string(int(std::ceil(std::max(0.0f, damage_til_flip)))) + " damage until crit";
         else if (damage_blocked)
-            status = std::to_string(damageUntilToCrit(wep, melee_wep)) + " damage until crit";
+            m.status = std::to_string(damageUntilToCrit(wep, melee_wep)) + " damage until crit";
         else if (isRapidFire(wep))
         {
-            status = countLabel(std::max(0, next_crit_shots), "shot") + " until crit";
+            m.status         = countLabel(std::max(0, next_crit_shots), "shot") + " until crit";
             const float wait = last_rapid_fire_crit_check + 1.0f - g_GlobalVars->curtime;
             if (wait >= 0.0f)
             {
                 char seconds[16];
                 std::snprintf(seconds, sizeof(seconds), " (%.1fs)", wait);
-                status += seconds;
+                m.status += seconds;
             }
         }
         else
-            status = countLabel(shots_until_crit, "shot") + " until crit";
+            m.status = countLabel(shots_until_crit, "shot") + " until crit";
     }
     else
     {
-        status       = forcing ? "Forcing crits" : "Ready";
-        status_color = forcing ? forcing_color : ready_color;
+        m.status       = forcing ? "Forcing crits" : "Ready";
+        m.status_color = forcing ? meter_forcing_color : meter_ready_color;
     }
 
-    const std::string title       = "CRITS";
-    const std::string crit_count  = std::to_string(std::max(0, available_crits)) + " / " + std::to_string(std::max(0, potential_crits));
-    const rgba_t crit_count_color = can_crit && !damage_blocked ? ready_color : blocked_color;
-    const std::string bucket_text = std::to_string(int(bucket)) + " / " + std::to_string(int(cap));
+    m.crit_count       = std::to_string(std::max(0, available_crits)) + " / " + std::to_string(std::max(0, potential_crits));
+    m.crit_count_color = can_crit && !damage_blocked ? meter_ready_color : meter_blocked_color;
+    m.bucket_text      = std::to_string(int(bucket)) + " / " + std::to_string(int(cap));
+}
+
+static void RenderMeter(const CritMeterState &m)
+{
+    if (!fonts::esp)
+        return;
+    const std::string title = "CRITS";
 
     constexpr float padding = 6.0f;
     constexpr float gap     = 12.0f;
@@ -889,13 +912,12 @@ static void DrawCritMeter(IClientEntity *wep, bool melee_wep, bool can_crit, flo
     const float bar_width   = *size * 2.0f;
     const float bar_height  = *size / 5.0f;
 
-    // Bucket value goes inside the bar when it is tall enough, else on the status line
     const bool value_in_bar = bar_height >= line_height - 2.0f;
 
     const float title_width   = espTextWidth(title);
-    const float count_width   = espTextWidth(crit_count);
-    const float status_width  = espTextWidth(status);
-    const float bucket_width  = espTextWidth(bucket_text);
+    const float count_width   = espTextWidth(m.crit_count);
+    const float status_width  = espTextWidth(m.status);
+    const float bucket_width  = espTextWidth(m.bucket_text);
     const float content_width = std::max({ bar_width, title_width + gap + count_width, status_width + (value_in_bar ? 0.0f : gap + bucket_width) });
 
     const float panel_left   = bar_left - padding;
@@ -904,50 +926,52 @@ static void DrawCritMeter(IClientEntity *wep, bool melee_wep, bool can_crit, flo
     const float panel_width  = content_width + padding * 2.0f;
     const float panel_height = status_top + line_height + padding * 0.5f - panel_top;
 
-    draw::Rectangle(panel_left, panel_top, panel_width, panel_height, panel_fill);
-    draw::RectangleOutlined(panel_left, panel_top, panel_width, panel_height, panel_border, 1.0f);
+    draw::Rectangle(panel_left, panel_top, panel_width, panel_height, meter_panel_fill);
+    draw::RectangleOutlined(panel_left, panel_top, panel_width, panel_height, meter_panel_border, 1.0f);
 
-    // Header: title on the left, available / potential crits on the right
     const float header_top = panel_top + padding * 0.5f;
-    shadowedString(bar_left, header_top, title_color, title);
-    shadowedString(bar_left + content_width - count_width, header_top, crit_count_color, crit_count);
+    shadowedString(bar_left, header_top, meter_title_color, title);
+    shadowedString(bar_left + content_width - count_width, header_top, m.crit_count_color, m.crit_count);
 
-    // Bar: empty track, then either the whole bucket (crit not possible) or
-    // what remains after the next crit plus the pulsing cost of that crit
-    draw::Rectangle(bar_left, bar_top, bar_width, bar_height, track_color);
-    if (blocked)
-        draw::Rectangle(bar_left, bar_top, bar_width * fill, bar_height, fill_color);
+    draw::Rectangle(bar_left, bar_top, bar_width, bar_height, meter_track_color);
+    if (m.blocked)
+        draw::Rectangle(bar_left, bar_top, bar_width * m.fill, bar_height, m.fill_color);
     else
     {
-        const float remaining_width = bar_width * after_next_crit;
+        const float remaining_width = bar_width * m.after_next_crit;
         if (remaining_width > 0.0f)
-            draw::Rectangle(bar_left, bar_top, remaining_width, bar_height, fill_color);
-        const rgba_t cost_color = colors::Fade(fill_color, colors::white, g_GlobalVars->curtime, 2.0f);
-        draw::Rectangle(bar_left + remaining_width, bar_top, bar_width * (fill - after_next_crit), bar_height, cost_color);
+            draw::Rectangle(bar_left, bar_top, remaining_width, bar_height, m.fill_color);
+        const rgba_t cost_color = colors::Fade(m.fill_color, colors::white, g_GlobalVars->curtime, 2.0f);
+        draw::Rectangle(bar_left + remaining_width, bar_top, bar_width * (m.fill - m.after_next_crit), bar_height, cost_color);
     }
-    draw::RectangleOutlined(bar_left, bar_top, bar_width, bar_height, panel_border, 1.0f);
+    draw::RectangleOutlined(bar_left, bar_top, bar_width, bar_height, meter_panel_border, 1.0f);
 
     if (value_in_bar)
-        shadowedString(bar_left + bar_width - bucket_width - 4.0f, bar_top + (bar_height - line_height) * 0.5f + 1.0f, value_color, bucket_text);
+        shadowedString(bar_left + bar_width - bucket_width - 4.0f, bar_top + (bar_height - line_height) * 0.5f + 1.0f, meter_value_color, m.bucket_text);
 
-    // Status line, with the bucket value on the right when it didn't fit in the bar
-    shadowedString(bar_left, status_top, status_color, status);
+    shadowedString(bar_left, status_top, m.status_color, m.status);
     if (!value_in_bar)
-        shadowedString(bar_left + content_width - bucket_width, status_top, value_color, bucket_text);
+        shadowedString(bar_left + content_width - bucket_width, status_top, meter_value_color, m.bucket_text);
 }
 
 static Timer update_shots{};
 
-void Draw()
+static void PublishDrawState(CritDrawState &&next)
 {
-    if (!isEnabled())
-        return;
-    if (!draw && !draw_meter)
-        return;
+    std::lock_guard<std::mutex> lock(crit_draw_mutex);
+    crit_draw_state = std::move(next);
+    crit_draw_stamp.update();
+}
+
+static void BuildDrawState()
+{
+    CritDrawState next;
+    if (!isEnabled() || (!draw && !draw_meter))
+        return PublishDrawState(std::move(next));
     if (!g_IEngine->GetNetChannelInfo())
         last_crit_tick = -1;
     if (CE_BAD(LOCAL_E) || CE_BAD(LOCAL_W))
-        return;
+        return PublishDrawState(std::move(next));
 
     auto wep       = RAW_ENT(LOCAL_W);
     bool melee_wep = isMeleeWep(wep);
@@ -968,34 +992,32 @@ void Draw()
         if (shouldCrit())
         {
             if (can_crit)
-                AddCritString("Forcing Crits!", colors::red_s);
+                next.lines.emplace_back("Forcing Crits!", colors::red_s);
             else
-                AddCritString("Weapon can currently not crit!", colors::red_s);
+                next.lines.emplace_back("Weapon can currently not crit!", colors::red_s);
         }
 
         if (!WeaponCanCrit(wep, true))
         {
-            AddCritString("Weapon cannot randomly crit.", colors::red_s);
-            DrawCritStrings();
+            next.lines.emplace_back("Weapon cannot randomly crit.", colors::red_s);
             last_bucket = bucket;
             last_wep    = EntIndex(wep);
-            return;
+            return PublishDrawState(std::move(next));
         }
         if (!re::C_TFWeaponBase::AreRandomCritsEnabled(wep))
         {
-            AddCritString("Random crits disabled.", colors::red_s);
-            DrawCritStrings();
+            next.lines.emplace_back("Random crits disabled.", colors::red_s);
             last_bucket = bucket;
             last_wep    = EntIndex(wep);
-            return;
+            return PublishDrawState(std::move(next));
         }
 
         if (is_out_of_sync)
-            AddCritString("Out of sync.", colors::red_s);
+            next.lines.emplace_back("Out of sync.", colors::red_s);
         else if (crit_banned && !melee_wep)
-            AddCritString("Damage Until crit: " + std::to_string((int) std::ceil(std::max(0.0f, damage_til_flip))), colors::orange);
+            next.lines.emplace_back("Damage Until crit: " + std::to_string((int) std::ceil(std::max(0.0f, damage_til_flip))), colors::orange);
         else if (crit_mult_info.first > crit_mult_info.second && !melee_wep)
-            AddCritString("Damage Until crit: " + std::to_string(damageUntilToCrit(wep, melee_wep)), colors::orange);
+            next.lines.emplace_back("Damage Until crit: " + std::to_string(damageUntilToCrit(wep, melee_wep)), colors::orange);
         else if (!can_crit)
         {
             if (isRapidFire(wep))
@@ -1006,27 +1028,42 @@ void Draw()
                 {
                     crit_string += ", ";
                     crit_string += std::to_string(info.last_rapid_fire_crit_check + 1.0f - g_GlobalVars->curtime) + "s";
-                    AddCritString(crit_string, colors::red);
+                    next.lines.emplace_back(crit_string, colors::red);
                 }
                 else
-                    AddCritString(crit_string, colors::orange);
+                    next.lines.emplace_back(crit_string, colors::orange);
             }
             else
-                AddCritString("Shots until crit: " + std::to_string(shots_until_crit), colors::orange);
+                next.lines.emplace_back("Shots until crit: " + std::to_string(shots_until_crit), colors::orange);
         }
 
         auto color = colors::red_s;
         if (can_crit && (crit_mult_info.first <= crit_mult_info.second || melee_wep))
             color = colors::green;
-        AddCritString("Crits: " + std::to_string(std::max(0, available_crits)) + " / " + std::to_string(std::max(0, potential_crits)), color);
-        AddCritString("Crit Bucket: " + std::to_string(bucket), color);
+        next.lines.emplace_back("Crits: " + std::to_string(std::max(0, available_crits)) + " / " + std::to_string(std::max(0, potential_crits)), color);
+        next.lines.emplace_back("Crit Bucket: " + std::to_string(bucket), color);
     }
 
     if (draw_meter && WeaponCanCrit(wep, true) && added_per_shot)
-        DrawCritMeter(wep, melee_wep, can_crit, bucket, info.last_rapid_fire_crit_check, crit_mult_info);
+    {
+        next.has_meter = true;
+        BuildMeterState(next.meter, wep, melee_wep, can_crit, bucket, info.last_rapid_fire_crit_check, crit_mult_info);
+    }
 
     last_bucket = bucket;
     last_wep    = EntIndex(wep);
+    PublishDrawState(std::move(next));
+}
+
+void Draw()
+{
+    std::lock_guard<std::mutex> lock(crit_draw_mutex);
+    if (crit_draw_stamp.check(500))
+        return;
+    if (crit_draw_state.has_meter)
+        RenderMeter(crit_draw_state.meter);
+    for (const auto &[text, color] : crit_draw_state.lines)
+        AddCritString(text, color);
     DrawCritStrings();
 }
 #endif
@@ -1231,6 +1268,7 @@ static InitRoutine init(
     {
         EC::Register(EC::CreateMoveLate, CreateMove, "crit_cm", EC::late);
 #if ENABLE_VISUALS
+        EC::Register(EC::CreateMoveLate, BuildDrawState, "crit_draw_state", EC::very_late);
         EC::Register(EC::Draw, Draw, "crit_draw");
 #endif
         EC::Register(EC::LevelShutdown, LevelShutdown, "crit_lvlshutdown");
@@ -1273,4 +1311,4 @@ static InitRoutine init(
         if (g_IEngine->IsInGame())
             is_out_of_sync = true;
     });
-} // namespace criticals
+}

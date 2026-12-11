@@ -107,8 +107,8 @@ void Event(KeyValues *event)
         int vid      = GetPlayerForUserID(victim);
         if (eid > 0 && eid <= MAX_PLAYERS && vid > 0 && vid <= MAX_PLAYERS)
         {
-            auto &Po_v = Player_origs[vid];
-            auto &Po_e = Player_origs[eid];
+            const Vector Po_v = Player_origs[vid];
+            const Vector Po_e = Player_origs[eid];
             if (Po_v.z != 0 && Po_e.z != 0)
                 if (Po_v.DistTo(Po_e) > 250)
                 {

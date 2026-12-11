@@ -6,11 +6,14 @@
  *
  */
 
+#include "lagcomp.hpp"
+#include "hitrate.hpp"
 #include "hacks/PSilent.hpp"
 #include "common.hpp"
 #include "hacks/Aimbot.hpp"
 #include "hacks/Tickbase.hpp"
 #include "hacks/Warp.hpp"
+#include "hacks/AutoRocketJump.hpp"
 #include "PlayerTools.hpp"
 #include "MiscTemporary.hpp"
 #include "prediction.hpp"
@@ -398,6 +401,12 @@ static void applyAim(const candidate &c, bool with_attack)
 
     stat_last_target = c.idx;
     ++stat_aims;
+    if (with_attack && c.ent && c.ent->m_Type() == ENTITY_PLAYER)
+    {
+        if (auto tick = lagcomp::tickFor(c.ent))
+            current_user_cmd->tick_count = *tick;
+        hitrate::AimbotShot(c.idx, c.hitbox != (int) hitbox_t::head);
+    }
     if (*debug)
         logging::Info("psilent: idx %d hb %d fov %.2f%s", c.idx, c.hitbox, c.fov_deg, with_attack ? " +attack" : "");
 }
@@ -426,7 +435,7 @@ void CreateMove()
         resetTracking();
         return;
     }
-    if (LOCAL_E->m_iTeam() == TEAM_SPEC || (current_user_cmd->buttons & (IN_USE | IN_SCORE)))
+    if (LOCAL_E->m_iTeam() == TEAM_SPEC || (current_user_cmd->buttons & (IN_USE | IN_SCORE)) || hacks::tf2::autorocketjump::isRunning())
     {
         resetTracking();
         return;

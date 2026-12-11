@@ -58,10 +58,6 @@ CatCommand debug_ammo("debug_ammo", "Debug ammo",
                           }
                       });
 
-// If this is true, Update() will consider increasing the brutenum soon if the shot was a miss
-bool resolve_soon[PLAYER_ARRAY_SIZE];
-std::array<Timer, PLAYER_ARRAY_SIZE> resolve_timer{};
-
 int aimbot_target_idx   = -1;
 bool aimbot_target_body = false;
 Timer aimbot_shot{};
@@ -71,13 +67,14 @@ static bool ValidPlayerIdx(int idx)
     return idx > 0 && idx < PLAYER_ARRAY_SIZE;
 }
 
+constexpr unsigned AIMBOT_SHOT_WINDOW_MS = 300;
+
 void OnShot()
 {
     ++count_shots;
-    if (!ValidPlayerIdx(aimbot_target_idx))
+    if (!ValidPlayerIdx(aimbot_target_idx) || aimbot_shot.check(AIMBOT_SHOT_WINDOW_MS))
         return;
-    resolve_soon[aimbot_target_idx] = true;
-    resolve_timer[aimbot_target_idx].update();
+    hacks::shared::anti_anti_aim::onShot(aimbot_target_idx, !aimbot_target_body);
 }
 
 void OnHit(bool crit, int idx, bool is_sniper)
@@ -88,15 +85,8 @@ void OnHit(bool crit, int idx, bool is_sniper)
         count_hits_sniper++;
     if (crit)
         count_hits_head++;
-    if (!(crit || aimbot_target_body))
-        return;
-    if (!ValidPlayerIdx(idx) || idx != aimbot_target_idx)
-        return;
-    auto ent = ENTITY(idx);
-    if (CE_BAD(ent) || !ent->player_info || !ent->player_info->friendsID)
-        return;
-    hacks::shared::anti_anti_aim::resolver_map[ent->player_info->friendsID].hits_in_a_row++;
-    resolve_soon[idx] = false;
+    if (ValidPlayerIdx(idx))
+        hacks::shared::anti_anti_aim::onHurt(idx, crit);
 }
 
 void AimbotShot(int idx, bool target_body)
@@ -118,33 +108,14 @@ void Update()
         // Count every hitscan shot, the aimbot's included. The old guard wanted a
         // recent AimbotShot() *and* no aimbot target, but AimbotShot() sets the
         // timer and the target together, so those could never both hold and this
-        // never ran: count_shots stayed 0, so hitrate had a zero denominator. The
-        // resolver bookkeeping further down OnShot() was unreachable for the same
-        // reason. A weapon switch changes which ammo pool we read, so re-baseline
+        // never ran: count_shots stayed 0, so hitrate had a zero denominator. A
+        // weapon switch changes which ammo pool we read, so re-baseline
         // across one rather than mistaking the step for a shot.
         if (weapon_idx != lastweapon)
             lastweapon = weapon_idx;
         else if (ammo < lastammo)
             OnShot();
         lastammo = ammo;
-        // Resolver
-        if (LOCAL_W->m_iClassID() == CL_CLASS(CTFSniperRifle) || LOCAL_W->m_iClassID() == CL_CLASS(CTFSniperRifleDecap))
-        {
-            auto ch = g_IEngine->GetNetChannelInfo();
-            if (ch)
-                for (int i = 1; i < PLAYER_ARRAY_SIZE; i++)
-                {
-                    if (!resolve_soon[i])
-                        continue;
-                    // Get general latency and add a safety net
-                    unsigned int delay = (ch->GetLatency(FLOW_OUTGOING) + ch->GetLatency(FLOW_INCOMING)) * 1000.0f + 100.0f;
-                    if (resolve_timer[i].check(delay))
-                    {
-                        resolve_soon[i] = false;
-                        hacks::shared::anti_anti_aim::increaseBruteNum(i);
-                    }
-                }
-        }
     }
 }
 

@@ -69,8 +69,6 @@ constexpr const char* tf_weapon_base_gun_get_bullet_spread =
   "55 31 D2 48 89 FE B9 ? ? ? ? 48 89 E5 41 54 53 48 89 FB 48 83 EC ? 48 63 87 ? ? ? ? 48 C1 E0 ?";
 constexpr const char* ctf_weapon_base_calc_is_attack_critical =
   "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 83 EC 18 E8 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8D 15 ? ? ? ? 31 C9 48 89 C7 48 8D 35 ? ? ? ? E8 ? ? ? ? 48 85 C0 49 89 C4 0F 84 ? ? ? ? 48 8B 00";
-constexpr const char* ctf_weapon_base_melee_calc_is_attack_critical =
-  "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 83 EC 18 E8 ? ? ? ? 48 85 C0 ? ? 49 89 C4 48 8B 00 4C 89 E7 FF 90 C8 05 00 00 84 C0 ? ? 48 8B 03";
 constexpr const char* ctf_weapon_base_melee_calc_is_attack_critical_helper =
   "48 8B 05 ? ? ? ? 8B 40 58 85 C0 75 ? 48 8B 07 FF A0 ? ? ? ?";
 constexpr const char* ctf_weapon_base_calc_is_attack_critical_outer =

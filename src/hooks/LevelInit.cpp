@@ -3,6 +3,7 @@
   Copyright (c) 2018 nullworks. All rights reserved.
 */
 
+#include "lagcomp.hpp"
 #include <hacks/hacklist.hpp>
 #include <settings/Bool.hpp>
 #if ENABLE_VISUALS
@@ -39,7 +40,8 @@ DEFINE_HOOKED_METHOD(LevelInit, void, void *this_, const char *name)
     else if (holiday->m_nValue == 2)
         holiday->SetValue(0);
 #endif
-    hacks::shared::anti_anti_aim::resolver_map.clear();
+    hacks::shared::anti_anti_aim::levelInit();
+    lagcomp::levelInit();
     g_IEngine->ClientCmd_Unrestricted("exec cat_matchexec");
     chat_stack::Reset();
     original::LevelInit(this_, name);

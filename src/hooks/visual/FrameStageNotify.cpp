@@ -3,6 +3,7 @@
   Copyright (c) 2018 nullworks. All rights reserved.
 */
 
+#include "lagcomp.hpp"
 #include <MiscTemporary.hpp>
 #include <hacks/hacklist.hpp>
 #include <settings/Bool.hpp>
@@ -257,6 +258,8 @@ DEFINE_HOOKED_METHOD(FrameStageNotify, void, void *this_, ClientFrameStage_t sta
     original::FrameStageNotify(this_, stage);
     if (backup_punch)
         NET_VECTOR(RAW_ENT(LOCAL_E), netvar.vecPunchAngle) = *backup_punch;
+    if (isHackActive() && !g_Settings.bInvalid && stage == FRAME_RENDER_START)
+        lagcomp::onRenderStart();
 }
 template <typename T> void rvarCallback(settings::VariableBase<T> &, T)
 {

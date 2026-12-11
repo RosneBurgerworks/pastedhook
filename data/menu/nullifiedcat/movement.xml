@@ -37,7 +37,13 @@
     <Box padding="12 6 6 6" width="content" height="content" name="NavBot">
         <List width="150">
             <AutoVariable width="fill" target="nav.enabled" label="Enable pathing"/>
-            <AutoVariable width="fill" target="nav.draw" label="Draw path"/>
+            <LabeledObject width="fill" label="Draw path">
+                <MultiSelect>
+                    <Option name="Path" target="nav.draw" tooltip="Draw the path: coloured by walk / jump / drop, with arrows showing the direction, the point being walked to, and a ring on the destination."/>
+                    <Option name="Route areas" target="nav.draw.corridor" tooltip="Outline the nav areas the rest of the route crosses."/>
+                    <Option name="Labels" target="nav.draw.labels" tooltip="JUMP / DROP markers, distance left to the destination, and STUCK / ESCAPING above you."/>
+                </MultiSelect>
+            </LabeledObject>
             <AutoVariable width="fill" target="nav.look-at-path" label="Look at path"/>
             <AutoVariable width="fill" target="nav.look-at-path-silent" label="Silent look at path" tooltip="Face the path for the server and other players while your camera stays where you point it. Takes priority over Look at path."/>
             <AutoVariable width="fill" target="navbot.enabled" label="Enable NavBot"/>
@@ -99,13 +105,17 @@
     </Box>
     <Box padding="12 6 6 6" width="content" height="content" name="Auto rocket jump" x="370">
         <List width="170">
-            <AutoVariable width="fill" target="autorocketjump.enable" label="Enable" tooltip="Fires a rocket at the ground behind you and times the jump so the blast launches you."/>
-            <AutoVariable width="fill" target="autorocketjump.automatic" label="Automatic" tooltip="Jump whenever a viable surface is found, instead of only when you press jump yourself."/>
-            <AutoVariable width="fill" target="autorocketjump.ctap" label="Crouch on fire" tooltip="Crouch on the firing tick. Gains height and is what makes a jump feel right."/>
-            <AutoVariable width="fill" target="autorocketjump.aim-offset" label="Aim offset" tooltip="How far behind you to place the aim point, in hammer units."/>
-            <AutoVariable width="fill" target="autorocketjump.blast-radius" label="Blast radius" tooltip="Effective self-damage radius. Lower than the rocket's full 146, or it commits to jumps that do not launch you."/>
-            <AutoVariable width="fill" target="autorocketjump.max-ticks" label="Simulation ticks" tooltip="How far ahead to simulate the rocket before giving up on a surface."/>
-            <AutoVariable width="fill" target="autorocketjump.timing-offset" label="Timing offset" tooltip="Shifts when the jump is committed, in ticks."/>
+            <AutoVariable width="fill" target="autorocketjump.enable" label="Enable" tooltip="Rocket jump when you press jump with a rocket launcher out: fires at the ground behind you, jumps and crouches so the blast hits you in the air and crouched, which is the strongest launch."/>
+            <AutoVariable width="fill" target="autorocketjump.key" label="Key" tooltip="If set, only this key rocket jumps (hold it to jump again on every landing) and the jump key stays a normal jump."/>
+            <AutoVariable width="fill" target="autorocketjump.automatic" label="Automatic" tooltip="With no key set, rocket jump on every landing without pressing anything."/>
+            <LabeledObject width="fill" label="Mode">
+                <Select target="autorocketjump.mode">
+                    <Option name="Sync" value="0"/>
+                    <Option name="C-tap" value="1"/>
+                </Select>
+            </LabeledObject>
+            <AutoVariable width="fill" target="autorocketjump.aim-offset" label="Aim offset" tooltip="How far behind you the rocket lands while you hold a movement key, in hammer units. More = more forward speed, less height. Standing still always jumps straight up."/>
+            <AutoVariable width="fill" target="autorocketjump.timing-offset" label="C-tap timing" tooltip="C-tap only: ticks to move the jump. Negative jumps earlier, which is safer on a bad connection. Positive is never needed."/>
         </List>
     </Box>
 </Tab>

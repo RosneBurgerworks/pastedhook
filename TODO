@@ -1,2 +1,4 @@
 add rev distance to pastedhook (optional)
 add more shit and useful features
+fix pathing on map ctf_2fort
+recode navbot system

@@ -26,7 +26,7 @@ constexpr const char* client_mode_shared =
   "48 8D 05 ? ? ? ? 40 0F B6 F6 48 8B 38 48 8B 07 FF 60 58";
 
 constexpr const char* in_cond =
-  "55 83 FE ? 48 89 E5 41 54 41 89 F4";
+  "55 83 FE 1F 48 89 E5 41 54 49 89 FC 53 89 F3 7F ? 48 8D BF 00 01 00 00 E8 ? ? ? ? 49 8D 94 24 EC 00 00 00";
 constexpr const char* tfplayer_update_client_side_animation =
   "55 48 89 E5 41 54 49 89 FC 53 E8 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 89 C3 48 8B 00 48 89 DF FF 90 ? ? ? ? 84 C0 0F 84 ? ? ? ? 49 39 DC";
 constexpr const char* cl_move =
@@ -38,7 +38,7 @@ constexpr const char* intro_menu_on_tick =
 constexpr const char* class_menu_show_panel =
   "55 48 89 E5 41 55 41 54 41 89 F4 40 0F B6 F6 53 48 89 FB 48 83 EC 48";
 constexpr const char* team_menu_show_panel =
-  "55 48 8D 35 ? ? ? ? 48 89 E5 41 56 41 55 41 54 4C 8D 25 ? ? ? ? 53 48 89 FB 4C 89 E7 E8 ? ? ? ? 48 8D 35 ? ? ? ? 4C 89 E7 48 89 43 78";
+  "55 48 89 E5 41 56 41 55 41 54 53 48 89 FB 48 83 EC 20 40 84 F6 0F 85 ? ? ? ? 48 8B 07 31 F6 FF 90 10 01 00 00 31 F6 BA 01 00 00 00 48 89 DF E8";
 constexpr const char* key_values_constructor =
   "55 B8 FF FF FF FF 66 0F EF C0 48 89 E5 53 48 89 FB 48 89 F7 48 83 EC ? BE ? ? ? ? 48 89 03";
 constexpr const char* key_values_set_int =
@@ -60,9 +60,9 @@ constexpr const char* item_definition_lookup =
 constexpr const char* attribute_definition_by_name =
   "48 85 F6 74 ? 55 48 89 E5 53 48 89 FB 48 8D BF A8 02 00 00 48 83 EC 18 48 89 75 E0 48 8D 75 E0 E8 ? ? ? ? 3B 83 B8 02 00 00";
 constexpr const char* attribute_list_set_runtime_value =
-  "55 48 89 E5 41 57 41 56 41 55 49 89 FD 41 54 53 48 83 EC 08 44 8B 7E 18";
+  "55 48 89 E5 41 56 49 89 F6 41 55 66 41 0F 7E C5 41 54 49 89 FC 53 48 83 EC 20 48 63 57 18 85 D2 7E ? 48 8B 5F 08 48 8D 14 52 0F B7 46 08";
 constexpr const char* inventory_find_item_by_id =
-  "55 48 89 E5 41 55 41 54 49 89 FC 48 89 D7 53 48 89 D3 48 83 EC 08 48 8B 02 FF 50 10 83 F8 01 ? ? 48 8B 03";
+  "44 8B 57 ? 49 89 FB 45 85 D2 7E ? 48 8B 47 ? 45 31 C0 31 FF";
 constexpr const char* inventory_find_item_by_def =
   "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 83 EC ? 4C 63 67 ? 45 85 E4 7E ? 4D 69 E4 ? ? ? ? 49 89 FD 41 89 F6";
 constexpr const char* tf_weapon_base_gun_get_bullet_spread =
@@ -182,7 +182,7 @@ constexpr const char* vox_shutdown_bad_vcall =
 constexpr const char* material_system_swap_buffers =
   "55 48 89 E5 41 57 41 56 41 55 45 31 ED 41 54 53 48 89 FB 48 83 EC 38";
 constexpr const char* particle_property_create =
-  "55 48 89 E5 41 57 41 56 4C 8D 3D ? ? ? ? 41 55 4C 8D 35 ? ? ? ? 41 54 49 89 FC 53 48 8D 9F F8 0B 00 00";
+  "55 48 89 E5 41 57 41 56 41 55 49 89 F5 41 54 53 48 89 FB 48 83 EC ? 48 8D 05 ? ? ? ? 89 55 ? 89 4D ? 66 0F D6 45 ? F3 0F 11 4D ? 48 8B 38 48 85 FF";
 constexpr const char* view_render_perform_screen_space_effects =
   "55 48 89 E5 41 57 41 56 41 55 45 31 ED 41 54 53 48 83 EC 48 48 8B 05";
 constexpr const char* view_render_perform_screen_overlay =

@@ -77,6 +77,13 @@ constexpr int MAX_SOLVE_ATTEMPTS = 5;
 constexpr int SMOOTH_RAY_BUDGET = 24;
 constexpr float SAME_DESTINATION = 32.0f;
 constexpr float TELEPORT_DISTANCE = 256.0f;
+constexpr float FALL_HULL_HALF = 24.0f;
+constexpr float FALL_HULL_HEIGHT = 18.0f;
+constexpr float DROP_SEARCH = 96.0f;
+constexpr float DROP_SEARCH_STEP = 4.0f;
+constexpr float DROP_FLOOR_PROBE = 36.0f;
+constexpr float DROP_MARGIN = 12.0f;
+constexpr float DROP_FAN[] = { 0.0f, 30.0f, -30.0f, 60.0f, -60.0f, 90.0f, -90.0f };
 
 constexpr uint32_t NO_LINK = UINT32_MAX;
 constexpr uint32_t NO_NODE = UINT32_MAX;
@@ -184,6 +191,21 @@ static bool IsPlayerPassableNavigation(const Vector &origin, Vector target, unsi
     const Vector offset = right * HALF_PLAYER_WIDTH;
 
     return PassableSide(origin, target, offset, mask) && PassableSide(origin, target, -offset, mask);
+}
+
+static bool FallLands(const Vector &top, float bottom_z, Vector &landing)
+{
+    trace_t trace;
+    Ray_t ray;
+    ray.Init(top, Vector(top.x, top.y, bottom_z - DROP_FLOOR_PROBE), Vector(-FALL_HULL_HALF, -FALL_HULL_HALF, 0.0f), Vector(FALL_HULL_HALF, FALL_HULL_HALF, FALL_HULL_HEIGHT));
+    {
+        PROF_SECTION(IEVV_TraceRay);
+        g_ITrace->TraceRay(ray, MASK_PLAYERSOLID, &trace::filter_navigation, &trace);
+    }
+    if (trace.startsolid || trace.fraction >= 1.0f || trace.endpos.z > bottom_z + STEP_HEIGHT)
+        return false;
+    landing = trace.endpos;
+    return true;
 }
 
 static inline Vector lifted(const Vector &ground)
@@ -391,6 +413,9 @@ public:
     std::vector<int> link_blocked_until;
     std::vector<int> link_penalty_until;
     std::vector<int> area_blocked_until;
+    mutable std::vector<Vector> drop_spot;
+    mutable std::vector<Vector> drop_dir;
+    mutable std::vector<uint8_t> drop_state;
 
     size_t last_expanded = 0;
 
@@ -416,6 +441,9 @@ public:
         link_check_pass.assign(l, 1);
         link_blocked_until.assign(l, 0);
         link_penalty_until.assign(l, 0);
+        drop_spot.assign(l, Vector{});
+        drop_dir.assign(l, Vector{});
+        drop_state.assign(l, 0);
         g.assign(n, 0.0f);
         via_link.assign(n, NO_LINK);
         seen.assign(n, 0);
@@ -434,6 +462,7 @@ public:
         std::fill(link_check_pass.begin(), link_check_pass.end(), 1);
         std::fill(link_blocked_until.begin(), link_blocked_until.end(), 0);
         std::fill(link_penalty_until.begin(), link_penalty_until.end(), 0);
+        std::fill(drop_state.begin(), drop_state.end(), 0);
         capture_state_known = false;
         captured_point      = -1;
         closed_gate_flag    = 0;
@@ -778,6 +807,50 @@ public:
         return -1.0f;
     }
 
+    bool dropSpot(uint32_t li, Vector &out, Vector *dir_out = nullptr) const
+    {
+        if (drop_state[li] == 0)
+        {
+            drop_state[li]      = 2;
+            const NavLink &link = links[li];
+            const Vector start  = Vector(link.mid.x, link.mid.y, link.z_from);
+            const float base    = std::atan2(link.dir.y, link.dir.x);
+            for (float along = 0.0f; along <= DROP_SEARCH && drop_state[li] == 2; along += DROP_SEARCH_STEP)
+            {
+                for (const float turn : DROP_FAN)
+                {
+                    if (along == 0.0f && turn != 0.0f)
+                        break;
+                    const float angle = base + DEG2RAD(turn);
+                    const Vector way  = Vector(std::cos(angle), std::sin(angle), 0.0f);
+                    const Vector p    = start + way * along;
+                    Vector landing;
+                    if (!FallLands(Vector(p.x, p.y, link.z_from + STEP_HEIGHT), link.z_to, landing))
+                        continue;
+                    if (along > 0.0f && !IsPlayerPassableNavigation(lifted(start), lifted(p)))
+                        continue;
+                    const Vector toward_area = nodes[link.to].area->getNearestPoint(landing.AsVector2D());
+                    if (dist2D(landing, toward_area) > DROP_SEARCH || !IsPlayerPassableNavigation(lifted(landing), lifted(toward_area)))
+                        continue;
+                    const Vector deeper = p + way * DROP_MARGIN;
+                    Vector deeper_landing;
+                    if (FallLands(Vector(deeper.x, deeper.y, link.z_from + STEP_HEIGHT), link.z_to, deeper_landing) && IsPlayerPassableNavigation(lifted(start), lifted(deeper)))
+                        landing = deeper_landing;
+                    drop_spot[li]  = landing;
+                    drop_dir[li]   = along > 0.0f ? way : link.dir;
+                    drop_state[li] = 1;
+                    break;
+                }
+            }
+        }
+        if (drop_state[li] != 1)
+            return false;
+        out = drop_spot[li];
+        if (dir_out)
+            *dir_out = drop_dir[li];
+        return true;
+    }
+
     bool validateLink(uint32_t li)
     {
         const int now = g_GlobalVars->tickcount;
@@ -787,7 +860,8 @@ public:
         const Vector from   = lifted(nodes[link.from].area->m_center);
         const Vector mid    = lifted(Vector(link.mid.x, link.mid.y, link.z_from));
         const Vector to     = lifted(nodes[link.to].area->m_center);
-        const bool pass     = IsPlayerPassableNavigation(from, mid) && IsPlayerPassableNavigation(mid, to);
+        Vector spot;
+        const bool pass     = IsPlayerPassableNavigation(from, mid) && ((link.type == LinkType::Drop && dropSpot(li, spot)) || IsPlayerPassableNavigation(mid, to));
         link_check_until[li] = TICKCOUNT_TIMESTAMP(std::max(10, *vischeck_cache_time));
         link_check_pass[li]  = pass;
         if (!pass)
@@ -951,10 +1025,13 @@ public:
             portals.push_back(orientedPortal(li));
             if (link.type == LinkType::Walk)
                 continue;
-            const Vector dir     = portalNormal(link);
+            Vector dir           = portalNormal(link);
             const CNavArea *to   = nodes[link.to].area;
             const Vector beyond  = link.mid + dir * (HALF_PLAYER_WIDTH + 8.0f);
-            const Vector landing = to->getNearestPoint(beyond.AsVector2D());
+            Vector landing       = to->getNearestPoint(beyond.AsVector2D());
+            Vector spot;
+            if (link.type == LinkType::Drop && dropSpot(li, spot, &dir))
+                landing = spot;
             portals.push_back({ landing, landing, link.to, li });
             stringPull(portals, out);
             if (out.empty() || !samePoint2D(out.back().pos, landing))

@@ -302,6 +302,8 @@ constexpr const char* store_do_preview_item =
   "55 31 C0 48 89 E5 41 56 41 55 41 54 4C 8D A5 ? ? ? ? 53 0F B7 DE 4C 89 E7 48 8D 35 ? ? ? ? 48 81 EC 10 01 00 00 89 DA E8 ? ? ? ?";
 constexpr const char* client_state_process_print =
   "55 48 89 E5 41 57 41 56 49 89 F6 41 55 41 54 45 31 E4";
+constexpr const char* voice_is_recording =
+  "0F B6 05 ? ? ? ? 84 C0 74 ? 0F B6 05 ? ? ? ? 83 F0 01 C3";
 constexpr const char* econ_item_schema_init_text_buffer =
   "55 48 89 E5 41 57 49 89 D7 41 56 49 89 F6 41 55 41 54 4C 8D A5 10 FF FF FF";
 constexpr const char* dispatch_effect =

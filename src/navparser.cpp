@@ -86,6 +86,8 @@ constexpr float DROP_MARGIN = 12.0f;
 constexpr float DROP_FAN[] = { 0.0f, 30.0f, -30.0f, 60.0f, -60.0f, 90.0f, -90.0f };
 
 constexpr uint32_t NO_LINK = UINT32_MAX;
+constexpr uint8_t DANGER_ENEMY = 1;
+constexpr uint8_t DANGER_HARD  = 2;
 constexpr uint32_t NO_NODE = UINT32_MAX;
 
 static struct
@@ -265,9 +267,15 @@ struct SearchContext
 {
     DangerMode danger    = DangerMode::Block;
     bool ignore_stuck    = false;
+    bool soft_enemy      = false;
     int enemy_spawn_flag = 0;
     int now              = 0;
 };
+
+static inline bool dangerBlocks(uint8_t danger, const SearchContext &ctx)
+{
+    return danger && ctx.danger == DangerMode::Block && ((danger & DANGER_HARD) || !ctx.soft_enemy);
+}
 
 static void computePortal(const CNavArea &from, const CNavArea &to, Vector &a, Vector &b)
 {
@@ -533,7 +541,7 @@ public:
                 continue;
             const uint32_t i = nodeOf(area);
             if (i != NO_NODE)
-                area_danger[i] = 1;
+                area_danger[i] |= (reason.value == SENTRY || reason.value == STICKY) ? DANGER_HARD : DANGER_ENEMY;
         }
     }
 
@@ -714,12 +722,11 @@ public:
             return -1.0f;
 
         float cost = link.length;
-        if (area_danger[link.to])
+        if (const uint8_t danger = area_danger[link.to]; danger && ctx.danger != DangerMode::Ignore)
         {
-            if (ctx.danger == DangerMode::Block)
+            if (dangerBlocks(danger, ctx))
                 return -1.0f;
-            if (ctx.danger == DangerMode::Soft)
-                cost *= DANGER_COST_MULT;
+            cost *= DANGER_COST_MULT;
         }
         if (link.type == LinkType::Jump)
             cost *= JUMP_COST_MULT;
@@ -1319,6 +1326,7 @@ static std::vector<float> crumb_suffix;
 static Vector path_destination{};
 static uint32_t path_goal_node     = NO_NODE;
 static bool path_soft_danger       = false;
+static bool path_soft_enemy        = false;
 static bool repath_on_fail         = false;
 static bool map_dirty              = true;
 static CNavFile empty_navfile{ nullptr };
@@ -1555,10 +1563,16 @@ std::vector<Crumb> *getCrumbs()
     return &crumbs;
 }
 
-static SearchContext makeContext(uint32_t start)
+static bool softEnemyPriority(int priority)
+{
+    return priority == capture || priority == prio_melee || priority == engineer;
+}
+
+static SearchContext makeContext(uint32_t start, int priority = 0)
 {
     SearchContext ctx;
-    ctx.now = g_GlobalVars->tickcount;
+    ctx.now        = g_GlobalVars->tickcount;
+    ctx.soft_enemy = softEnemyPriority(priority);
     if (CE_GOOD(LOCAL_E) && IsPlayerInvulnerable(LOCAL_E))
         ctx.danger = DangerMode::Ignore;
     else if (start != NO_NODE && map->area_danger[start])
@@ -1658,7 +1672,7 @@ static void onNewPath(Ladder ladder)
     recovery.best_remaining = crumbs.empty() ? FLT_MAX : remainingDistance(feet);
 }
 
-static bool planPath(const Vector &destination, std::string &why)
+static bool planPath(const Vector &destination, int priority, std::string &why)
 {
     using namespace std::chrono;
     const auto begin = steady_clock::now();
@@ -1677,7 +1691,7 @@ static bool planPath(const Vector &destination, std::string &why)
         return false;
     }
 
-    SearchContext ctx = makeContext(start);
+    SearchContext ctx = makeContext(start, priority);
     if (goal != start)
     {
         if (map->isAreaClosed(map->nodes[goal].area, ctx.enemy_spawn_flag))
@@ -1685,7 +1699,7 @@ static bool planPath(const Vector &destination, std::string &why)
             why = "destination area closed (gate, capture or enemy spawn)";
             return false;
         }
-        if (ctx.danger == DangerMode::Block && map->area_danger[goal])
+        if (dangerBlocks(map->area_danger[goal], ctx))
         {
             why = "destination area blacklisted";
             return false;
@@ -1719,10 +1733,10 @@ static bool planPath(const Vector &destination, std::string &why)
     found = try_from(start, ctx);
     if (!found && map->last_expanded <= 2)
         for (uint32_t alt : alternateStarts(feet, start))
-            if (try_from(alt, makeContext(alt)))
+            if (try_from(alt, makeContext(alt, priority)))
             {
                 start = alt;
-                ctx   = makeContext(alt);
+                ctx   = makeContext(alt, priority);
                 found = true;
                 break;
             }
@@ -1762,6 +1776,7 @@ static bool planPath(const Vector &destination, std::string &why)
     path_destination = destination;
     path_goal_node   = goal;
     path_soft_danger = ctx.danger == DangerMode::Soft;
+    path_soft_enemy  = ctx.soft_enemy;
     publishCrumbs();
     steer_dirty = true;
     navdebug.last_path_links  = route.size();
@@ -1805,7 +1820,7 @@ bool navTo(const Vector &destination, int priority, bool should_repath, bool, bo
     }
 
     std::string why;
-    if (!planPath(destination, why))
+    if (!planPath(destination, priority, why))
         return fail(why);
 
     onNewPath(Ladder::Auto);
@@ -1875,7 +1890,7 @@ static void repath(const char *reason, Ladder ladder)
     repath_pending = false;
     ++navdebug.repaths;
     std::string why;
-    if (!planPath(path_destination, why))
+    if (!planPath(path_destination, current_priority, why))
     {
         if (log_pathing)
             logging::Info("Pathing: %s, repath failed: %s", reason, why.c_str());
@@ -2390,8 +2405,10 @@ static void checkDanger()
             first = r;
             break;
         }
+    SearchContext policy;
+    policy.soft_enemy = path_soft_enemy;
     for (size_t r = first; r < path_route.size(); ++r)
-        if (map->area_danger[map->links[path_route[r]].to])
+        if (dangerBlocks(map->area_danger[map->links[path_route[r]].to], policy))
         {
             repath("path runs into danger", Ladder::Auto);
             return;

@@ -1138,7 +1138,7 @@ static bool navToSentrySpot()
     if (navparser::NavEngine::current_priority == engineer)
         return false;
     // Max 10 attempts
-    for (int attempts = 0; attempts < 10 && attempts < building_spots.size(); ++attempts)
+    for (int attempts = 0; attempts < 10 && attempts < (int) building_spots.size(); ++attempts)
     {
         // Get a semi-random building spot to still keep distance preferrance
         auto random_offset = RandomInt(0, std::min(3, (int) building_spots.size()));
@@ -1183,145 +1183,89 @@ static bool nav_ready_snapshot = false;
 #endif
 static Timer blacklist_update_timer{};
 static Timer dormant_update_timer{};
+static int danger_last_slot = primary;
+
+static void markDanger(CNavArea *area, navparser::BlacklistReason_enum reason)
+{
+    navparser::NavEngine::getFreeBlacklist()->try_emplace(area, reason);
+}
+
 void updateEnemyBlacklist(int slot)
 {
-    static int last_slot_blacklist = primary;
-    bool should_run_normal         = blacklist_update_timer.test_and_set(*blacklist_delay) || last_slot_blacklist != slot;
-    bool should_run_dormant        = blacklist_dormat && (dormant_update_timer.test_and_set(*blacklist_delay_dormat) || last_slot_blacklist != slot);
-    last_slot_blacklist            = slot;
-    // Don't run since we do not care here
-    if (!should_run_dormant && !should_run_normal)
+    const bool slot_changed = danger_last_slot != slot;
+    danger_last_slot        = slot;
+    const bool run_normal   = blacklist_update_timer.test_and_set(*blacklist_delay) || slot_changed;
+    const bool run_dormant  = *blacklist_dormat && (dormant_update_timer.test_and_set(*blacklist_delay_dormat) || slot_changed);
+    if (!run_normal && !run_dormant)
         return;
 
-    // Clear blacklist for normal entities
-    if (should_run_normal)
+    if (run_normal)
         navparser::NavEngine::clearFreeBlacklist(navparser::ENEMY_NORMAL);
-    // Clear blacklist for dormant entities
-    if (should_run_dormant || !blacklist_dormat)
+    if (run_dormant || !*blacklist_dormat)
         navparser::NavEngine::clearFreeBlacklist(navparser::ENEMY_DORMANT);
 
-    // #NoFear
+#if ENABLE_VISUALS
+    if (run_normal)
+        slight_danger_drawlist_normal.clear();
+    if (run_dormant || !*blacklist_dormat)
+        slight_danger_drawlist_dormant.clear();
+#endif
+
     if (slot == melee)
         return;
 
-    // Store the danger of the invidual nav areas
-    boost::unordered_flat_map<CNavArea *, int> dormant_slight_danger;
-    boost::unordered_flat_map<CNavArea *, int> normal_slight_danger;
+    const bool allow_slight = enable_slight_danger_when_capping || navparser::NavEngine::current_priority != capture;
+    const int slight_limit  = std::max(1, *blacklist_slightdanger_limit);
+    boost::unordered_flat_map<CNavArea *, int> slight_normal;
+    boost::unordered_flat_map<CNavArea *, int> slight_dormant;
+    auto &areas = navparser::NavEngine::getNavFile()->m_areas;
 
-    // This is used to cache Dangerous areas between ents
-    boost::unordered_flat_map<CachedEntity *, std::vector<CNavArea *>> ent_marked_dormant_slight_danger;
-    boost::unordered_flat_map<CachedEntity *, std::vector<CNavArea *>> ent_marked_normal_slight_danger;
-
-    std::vector<std::pair<CachedEntity *, Vector>> checked_origins;
-    for (auto const &ent: entity_cache::player_cache)
+    for (auto const &ent : entity_cache::player_cache)
     {
-        
-        // Entity is generally invalid, ignore
         if (CE_INVALID(ent) || !g_pPlayerResource->isAlive(ent->m_IDX))
             continue;
-        // On our team, do not care
         if (g_pPlayerResource->GetTeam(ent->m_IDX) == g_pLocalPlayer->team)
             continue;
-
-        bool is_dormant = CE_BAD(ent);
-        if (!should_run_dormant || !is_dormant)
+        const bool dormant = CE_BAD(ent);
+        if (dormant ? !run_dormant : !run_normal)
             continue;
-
-        // Avoid excessive calls by ignoring new checks if people are too close to eachother
         auto origin = ent->m_vecDormantOrigin();
         if (!origin)
             continue;
-        bool should_check = true;
 
-        // Find already dangerous marked areas by other entities
-        auto to_loop = is_dormant ? &ent_marked_dormant_slight_danger : &ent_marked_normal_slight_danger;
+        float full_range   = selected_config.min_full_danger;
+        float slight_range = selected_config.min_slight_danger;
+        if (!player_tools::shouldTarget(ent))
+            full_range = slight_range = navparser::PLAYER_WIDTH * 1.2f;
+        const float full_sq   = full_range * full_range;
+        const float slight_sq = std::max(full_range, slight_range) * std::max(full_range, slight_range);
+        const auto reason     = dormant ? navparser::ENEMY_DORMANT : navparser::ENEMY_NORMAL;
+        auto &slight_marks    = dormant ? slight_dormant : slight_normal;
 
-        // Add new danger entries
-        auto to_mark = is_dormant ? &dormant_slight_danger : &normal_slight_danger;
-
-        for (auto &checked_origin : checked_origins)
+        for (CNavArea &area : areas)
         {
-            // If this origin is closer than a quarter of the min HU (or less than 100 HU) to a cached one, don't go through
-            // all nav areas again DistToSqr is much faster than DistTo which is why we use it here
-            auto distance = selected_config.min_slight_danger;
-
-            distance *= 0.25f;
-            distance = std::max(100.0f, distance);
-
-            // Square the distance
-            distance *= distance;
-
-            if ((*origin).DistToSqr(checked_origin.second) < distance)
+            const float dist_sq = area.m_center.DistToSqr(*origin);
+            if (dist_sq >= slight_sq)
+                continue;
+            if (dist_sq < full_sq)
             {
-                should_check = false;
-
-                bool is_absolute_danger = distance < selected_config.min_full_danger;
-                if (!is_absolute_danger && (enable_slight_danger_when_capping || navparser::NavEngine::current_priority != capture))
-                    for (auto &area : (*to_loop)[checked_origin.first])
-                    {
-                        (*to_mark)[area]++;
-                        if ((*to_mark)[area] >= *blacklist_slightdanger_limit)
-                            (*navparser::NavEngine::getFreeBlacklist())[area] = is_dormant ? navparser::ENEMY_DORMANT : navparser::ENEMY_NORMAL;
-                    }
-
-                break;
+                markDanger(&area, reason);
+                continue;
             }
+            if (!allow_slight)
+                continue;
+            if (++slight_marks[&area] >= slight_limit)
+                markDanger(&area, reason);
         }
-        if (!should_check)
-            continue;
-
-        // Now check which areas they are close to
-        for (CNavArea &nav_area : navparser::NavEngine::getNavFile()->m_areas)
-        {
-            float distance             = nav_area.m_center.DistTo(*origin);
-            float slight_danger_dist   = selected_config.min_slight_danger;
-            float absolute_danger_dist = selected_config.min_full_danger;
-
-            // Not dangerous, Still don't bump
-            if (!player_tools::shouldTarget(ent))
-            {
-                slight_danger_dist   = navparser::PLAYER_WIDTH * 1.2f;
-                absolute_danger_dist = navparser::PLAYER_WIDTH * 1.2f;
-            }
-
-            // Too close to count as slight danger
-            bool is_absolute_danger = distance < absolute_danger_dist;
-            if (distance < slight_danger_dist)
-            {
-                // Add as marked area
-                (*to_loop)[ent].push_back(&nav_area);
-
-                // Just slightly dangerous, only mark as such if it's clear
-                if (!is_absolute_danger && (enable_slight_danger_when_capping || navparser::NavEngine::current_priority != capture))
-                {
-                    (*to_mark)[&nav_area]++;
-                    if ((*to_mark)[&nav_area] < *blacklist_slightdanger_limit)
-                        continue;
-                }
-                (*navparser::NavEngine::getFreeBlacklist())[&nav_area] = is_dormant ? navparser::ENEMY_DORMANT : navparser::ENEMY_NORMAL;
-            }
-        }
-        checked_origins.emplace_back(ent, *origin);
     }
+
 #if ENABLE_VISUALS
-    if (should_run_dormant)
-        slight_danger_drawlist_dormant.clear();
-    if (should_run_normal)
-        slight_danger_drawlist_normal.clear();
-
-    // Store slight danger areas for drawing
-    if (!normal_slight_danger.empty())
-    {
-        for (auto &area : normal_slight_danger)
-            if (area.second < *blacklist_slightdanger_limit)
-                slight_danger_drawlist_normal.push_back(area.first->m_center);
-    }
-    if (!dormant_slight_danger.empty())
-    {
-        for (auto &area : dormant_slight_danger)
-            if (area.second < *blacklist_slightdanger_limit)
-                slight_danger_drawlist_dormant.push_back(area.first->m_center);
-    }
+    for (auto &[area, count] : slight_normal)
+        if (count < slight_limit)
+            slight_danger_drawlist_normal.push_back(area->m_center);
+    for (auto &[area, count] : slight_dormant)
+        if (count < slight_limit)
+            slight_danger_drawlist_dormant.push_back(area->m_center);
 #endif
 }
 
@@ -1918,21 +1862,23 @@ bool snipeSentries()
 
     // Sentries don't move often, so we can use a slightly longer timer
     if (!sentry_snipe_cooldown.test_and_set(2000))
-        return navparser::NavEngine::current_priority == snipe_sentry || isSnipeTargetValid(previous_target);
+        return navparser::NavEngine::current_priority == snipe_sentry && navparser::NavEngine::isPathing();
+
+    if (navparser::NavEngine::current_priority > snipe_sentry)
+        return false;
 
     if (isSnipeTargetValid(previous_target))
     {
         auto crumbs = navparser::NavEngine::getCrumbs();
-        // We cannot just use the last crumb, as it is always nullptr
-        if (crumbs->size() > 1)
+        if (navparser::NavEngine::current_priority == snipe_sentry && crumbs->size() > 1)
         {
             auto last_crumb = (*crumbs)[crumbs->size() - 2];
-            // Area is still valid, stay on it
-            if (isAreaValidForSnipe(GetBuildingPosition(previous_target), last_crumb.navarea->m_center))
+            if (last_crumb.navarea && isAreaValidForSnipe(GetBuildingPosition(previous_target), last_crumb.navarea->m_center))
                 return true;
         }
         if (tryToSnipe(previous_target))
             return true;
+        previous_target = nullptr;
     }
 
     // Make sure we don't try to do it on shortrange classes unless specified
@@ -2010,23 +1956,14 @@ static bool buildingNeedsToBeSmacked(CachedEntity *ent)
     if (CE_BAD(ent))
         return false;
 
-    if (CE_INT(ent, netvar.iUpgradeLevel) != 3 || ent->m_iHealth() / ent->m_iMaxHealth() <= 0.80f)
+    const int level      = CE_INT(ent, netvar.iUpgradeLevel);
+    const int max_health = ent->m_iMaxHealth();
+    if (level != 3 || (max_health > 0 && ent->m_iHealth() <= max_health * 0.80f))
         return true;
     if (ent->m_iClassID() == CL_CLASS(CObjectSentrygun))
     {
-        int max_ammo = 0;
-        switch (CE_INT(ent, netvar.iUpgradeLevel))
-        {
-        case 1:
-            max_ammo = 150;
-            break;
-        case 2:
-        case 3:
-            max_ammo = 200;
-            break;
-        }
-
-        return CE_INT(ent, netvar.m_iAmmoShells) / max_ammo <= 0.50f;
+        const int max_shells = level == 1 ? 150 : 200;
+        return CE_INT(ent, netvar.m_iAmmoShells) <= max_shells / 2;
     }
     return false;
 }
@@ -2058,14 +1995,9 @@ static bool runEngineerLogic()
     {
         if (HasGunslinger(LOCAL_E))
         {
-            // Too far away, destroy it
-            // BUG Ahead, building isnt destroyed lol
-            if (mySentry->m_flDistance() >= 1800.0f)
-            {
-                // If we have a valid building
-                if (mySentry->m_Type() == CL_CLASS(CObjectSentrygun))
-                    g_IEngine->ClientCmd_Unrestricted("destroy 2");
-            }
+            static Timer destroy_timer{};
+            if (mySentry->m_flDistance() >= 1800.0f && mySentry->m_iClassID() == CL_CLASS(CObjectSentrygun) && destroy_timer.test_and_set(1000))
+                g_IEngine->ClientCmd_Unrestricted("destroy 2");
             // Return false so we run another task
             return false;
         }
@@ -2106,6 +2038,8 @@ static capture_type current_capturetype = no_capture;
 // Overwrite to return true for payload carts as an example
 static bool overwrite_capture = false;
 
+static bool capture_target_moves = false;
+
 std::optional<Vector> getCtfGoal(int our_team, int enemy_team)
 {
     // Get Flag related information
@@ -2119,11 +2053,25 @@ std::optional<Vector> getCtfGoal(int our_team, int enemy_team)
 
     current_capturetype = ctf;
 
+    if (carrier != LOCAL_E && flagcontroller::getStatus(our_team) == TF_FLAGINFO_STOLEN)
+    {
+        CachedEntity *thief = flagcontroller::getCarrier(our_team);
+        if (thief && CE_VALID(thief) && thief->m_bAlivePlayer() && thief->m_iTeam() != our_team)
+            if (auto thief_origin = thief->m_vecDormantOrigin())
+            {
+                capture_target_moves = true;
+                return thief_origin;
+            }
+    }
+
     if (status == TF_FLAGINFO_STOLEN && carrier != LOCAL_E && carrier && CE_VALID(carrier))
     {
         auto carrier_origin = carrier->m_vecDormantOrigin();
         if (carrier->player_info && carrier_origin && !player_tools::shouldTargetSteamId(carrier->player_info->friendsID))
+        {
+            capture_target_moves = true;
             return carrier_origin;
+        }
     }
 
     // Flag is taken by us
@@ -2202,65 +2150,70 @@ std::optional<Vector> getControlPointGoal(int our_team)
 bool captureObjectives()
 {
     static Timer capture_timer;
+    static Timer moving_repath_timer;
     static Vector previous_target(0.0f);
-    if (!capture_objectives || !g_pGameRules->PointsMayBeCaptured() || g_pGameRules->RoundHasBeenWon() || g_pGameRules->IsPlayingSpecialDeliveryMode() || !capture_timer.check(2000))
-        return false;
+    constexpr float MOVING_REPATH_DISTANCE = 64.0f;
+    constexpr int MOVING_REPATH_MS         = 500;
 
-    // Priority too high, don't try
+    if (!capture_objectives || !g_pGameRules->PointsMayBeCaptured() || g_pGameRules->RoundHasBeenWon() || g_pGameRules->IsPlayingSpecialDeliveryMode())
+    {
+        if (navparser::NavEngine::current_priority == capture)
+            navparser::NavEngine::cancelPath();
+        return false;
+    }
+    if (!capture_timer.check(2000))
+        return navparser::NavEngine::current_priority == capture && navparser::NavEngine::isPathing();
+
     if (navparser::NavEngine::current_priority > capture)
         return false;
 
-    // Where we want to go
     std::optional<Vector> target;
-
     int our_team   = g_pLocalPlayer->team;
     int enemy_team = our_team == TEAM_BLU ? TEAM_RED : TEAM_BLU;
 
-    current_capturetype = no_capture;
-    overwrite_capture   = false;
+    current_capturetype  = no_capture;
+    overwrite_capture    = false;
+    capture_target_moves = false;
 
-    // Run ctf logic
     target = getCtfGoal(our_team, enemy_team);
-    // Not ctf, run payload
     if (current_capturetype == no_capture)
     {
         target = getPayloadGoal(our_team);
-        // Not payload, run control points
         if (current_capturetype == no_capture)
-        {
             target = getControlPointGoal(our_team);
-        }
     }
 
-    // Overwritten, for example because we are currently on the payload, cancel any sort of pathing and return true
     if (overwrite_capture)
     {
         navparser::NavEngine::cancelPath();
         return true;
     }
-    // No target, bail and set on cooldown
-    else if (!target)
+    if (!target)
     {
-        // The objective went away (e.g. a teammate took the intel we were walking to). Drop our
-        // old capture path, or it keeps capture priority and blocks every other task while we
-        // stand at a target that is no longer there.
         if (navparser::NavEngine::current_priority == capture)
             navparser::NavEngine::cancelPath();
         capture_timer.update();
         return false;
     }
-    // If priority is not capturing or we have a new target, try to path there
-    else if (navparser::NavEngine::current_priority != capture || *target != previous_target)
+
+    const bool capturing = navparser::NavEngine::current_priority == capture && navparser::NavEngine::isPathing();
+    if (capturing)
     {
-        if (navparser::NavEngine::navTo(*target, capture, true, !navparser::NavEngine::isPathing()))
-        {
-            previous_target = *target;
+        const float moved = target->DistTo(previous_target);
+        if (moved < 1.0f)
             return true;
-        }
-        else
-            capture_timer.update();
+        if (capture_target_moves && (moved < MOVING_REPATH_DISTANCE || !moving_repath_timer.check(MOVING_REPATH_MS)))
+            return true;
     }
-    return false;
+
+    if (navparser::NavEngine::navTo(*target, capture, true, !navparser::NavEngine::isPathing()))
+    {
+        previous_target = *target;
+        moving_repath_timer.update();
+        return true;
+    }
+    capture_timer.update();
+    return capturing;
 }
 
 // Roam around map
@@ -2404,7 +2357,12 @@ bool escapeDanger()
     // In danger, try to run (besides if it's a building spot, don't run away from that)
     if (blacklist->find(local_nav) != blacklist->end())
     {
-        if ((*blacklist)[local_nav].value == navparser::BlacklistReason_enum::BAD_BUILDING_SPOT)
+        const auto reason = (*blacklist)[local_nav].value;
+        if (reason == navparser::BlacklistReason_enum::BAD_BUILDING_SPOT)
+            return false;
+        const bool enemy_only = reason == navparser::ENEMY_NORMAL || reason == navparser::ENEMY_DORMANT;
+        const int committed   = navparser::NavEngine::current_priority;
+        if (enemy_only && (committed == capture || committed == engineer))
             return false;
 
         static CNavArea *target_area = nullptr;
@@ -2634,7 +2592,7 @@ static void CreateMove()
             selected_config = isEngieMode() ? HasGunslinger(LOCAL_E) ? CONFIG_GUNSLINGER_ENGINEER : CONFIG_ENGINEER : CONFIG_SHORT_RANGE;
             break;
         case tf_sniper:
-            selected_config = g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFCompoundBow) ? CONFIG_MID_RANGE : CONFIG_LONG_RANGE;
+            selected_config = CE_GOOD(LOCAL_W) && LOCAL_W->m_iClassID() == CL_CLASS(CTFCompoundBow) ? CONFIG_MID_RANGE : CONFIG_LONG_RANGE;
             break;
         default:
             selected_config = CONFIG_MID_RANGE;
@@ -2706,7 +2664,7 @@ std::vector<std::string> getDebugInfoLines()
     if (CE_GOOD(LOCAL_E))
     {
         auto nearest = getNearestPlayerDistance();
-        lines.push_back(format("enemy ", nearest.first ? format("#", nearest.first->m_IDX) : std::string("none"), " d:", (int) nearest.second, " | hp:", LOCAL_E->m_iHealth(), "/", g_pPlayerResource->GetMaxHealth(LOCAL_E), " mtl:", CE_INT(LOCAL_E, netvar.m_iAmmo + 12), " s:", slot, " z:", g_pLocalPlayer->bZoomed ? "1" : "0"));
+        lines.push_back(::format("enemy ", nearest.first ? ::format("#", nearest.first->m_IDX) : std::string("none"), " d:", (int) nearest.second, " | hp:", LOCAL_E->m_iHealth(), "/", g_pPlayerResource->GetMaxHealth(LOCAL_E), " mtl:", CE_INT(LOCAL_E, netvar.m_iAmmo + 12), " s:", slot, " z:", g_pLocalPlayer->bZoomed ? "1" : "0"));
         lines.push_back(format("srch h:", shouldSearchHealth() ? "y" : "n", "/", shouldSearchHealth(true) ? "y" : "n", " a:", shouldSearchAmmo() ? "y" : "n", " packs h:", cached_health_origins.size(), " a:", cached_ammo_origins.size(), " | cfg ", (int) selected_config.min_full_danger, "/", (int) selected_config.min_slight_danger, "/", (int) selected_config.max, selected_config.prefer_far ? " far" : ""));
     }
     lines.push_back(format("spots sn:", sniper_spots.size(), " b:", building_spots.size(), " cap:", (int) current_capturetype, " ow:", overwrite_capture ? "1" : "0"));

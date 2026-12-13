@@ -131,6 +131,15 @@
             <AutoVariable width="fill" target="chat.identify.answer" label="Counter identify"/>
         </List>
     </Box>
+    <Box name="Mic spam" width="content" height="content" padding="12 6 6 6" x="352">
+        <List width="177">
+            <AutoVariable width="fill" target="micspam.enable" label="Enable" tooltip="Plays an audio file into your voice chat through a virtual PipeWire microphone and holds +voicerecord. Works with every server voice codec, Steam voice included."/>
+            <AutoVariable width="fill" target="micspam.file" label="File" tooltip="WAV, FLAC, OGG, Opus or MP3. A bare name is looked up in the cathook data folder; absolute paths and ~/ work too. Loops forever."/>
+            <AutoVariable width="fill" target="micspam.volume" label="Volume" tooltip="Gain applied to the file. 1 is unchanged; above 1 clips loud parts." min="0" max="4" step="0.05"/>
+            <AutoVariable width="fill" target="micspam.listen" label="Hear yourself" tooltip="Sets voice_loopback 1 while spamming and puts your old value back afterwards."/>
+            <AutoVariable width="fill" target="micspam.switch-default" label="Switch default mic" tooltip="Makes the virtual mic the system default input while spamming and restores your real mic afterwards, even after a crash. Turn off to pick 'pastedhook micspam' as the input in Steam's voice settings yourself; then other apps keep your real mic."/>
+        </List>
+    </Box>
     <Box name="Votelogger" width="content" height="content" padding="12 6 6 6" x="170">
         <List width="165">
             <AutoVariable width="fill" target="votelogger.autovote.yes" label="Autovote yes"/>

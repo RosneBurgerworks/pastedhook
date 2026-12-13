@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+
+set -e
+
+cd "$(dirname "$(realpath "$0")")"
+
+[[ -n "$SUDO_USER" ]] && user=$SUDO_USER || user=$LOGNAME
+
+mode=update
+force=0
+for arg in "$@"; do
+    case "$arg" in
+        --check) mode=check ;;
+        --notify) mode=notify ;;
+        --force) force=1 ;;
+        -h|--help)
+            echo "usage: ./update [--check | --notify] [--force]"
+            echo "  (no flag)  fetch, fast-forward, rebuild with the existing build mode, install data"
+            echo "  --check    only list new commits; exit 10 when updates are waiting"
+            echo "  --notify   one-line notice if updates are waiting, never fails"
+            echo "  --force    rebuild and reinstall even when already up to date"
+            exit 0
+            ;;
+        *) echo "unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+
+as_user() {
+    if [ "$EUID" = 0 ] && [ "$user" != root ]; then
+        sudo -u "$user" -- "$@"
+    else
+        "$@"
+    fi
+}
+
+if [ "$mode" = notify ]; then
+    if timeout 10 "$0" --check >/dev/null 2>&1; then
+        :
+    elif [ $? = 10 ]; then
+        count=$(as_user git rev-list --count HEAD..'@{u}' 2>/dev/null || echo "?")
+        echo "pastedhook: $count new commit(s) on $(as_user git rev-parse --abbrev-ref '@{u}' 2>/dev/null) - run ./update"
+    fi
+    exit 0
+fi
+
+if [ "$mode" = update ] && [ "$EUID" != 0 ]; then
+    exec sudo "$0" "$@"
+fi
+
+branch=$(as_user git rev-parse --abbrev-ref HEAD)
+if [ "$branch" = HEAD ]; then
+    echo "Detached HEAD: check out a branch first." >&2
+    exit 1
+fi
+upstream=$(as_user git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || echo "origin/$branch")
+remote_name=${upstream%%/*}
+
+as_user git fetch --quiet "$remote_name"
+
+local_rev=$(as_user git rev-parse HEAD)
+remote_rev=$(as_user git rev-parse "$upstream")
+base_rev=$(as_user git merge-base HEAD "$upstream")
+
+pending=0
+if [ "$local_rev" != "$remote_rev" ]; then
+    if [ "$base_rev" = "$remote_rev" ]; then
+        echo "Local $branch is ahead of $upstream; nothing to pull."
+    elif [ "$base_rev" = "$local_rev" ]; then
+        pending=1
+    else
+        echo "Local $branch and $upstream have diverged; merge or rebase by hand." >&2
+        exit 1
+    fi
+fi
+
+if [ "$mode" = check ]; then
+    if [ "$pending" = 1 ]; then
+        echo "Updates on $upstream:"
+        as_user git --no-pager log --oneline HEAD.."$upstream"
+        exit 10
+    fi
+    echo "Up to date ($(as_user git rev-parse --short HEAD))."
+    exit 0
+fi
+
+if [ "$pending" = 0 ] && [ "$force" = 0 ]; then
+    echo "Up to date ($(as_user git rev-parse --short HEAD))."
+    exit 0
+fi
+
+if [ ! -f build/CMakeCache.txt ]; then
+    echo "No existing build; run ./install-all once first." >&2
+    exit 1
+fi
+
+if [ "$pending" = 1 ]; then
+    echo "Updating $branch:"
+    as_user git --no-pager log --oneline HEAD.."$upstream"
+    if ! as_user git merge --ff-only --quiet "$upstream"; then
+        echo "Fast-forward refused (local edits would be overwritten); commit or stash them and rerun." >&2
+        exit 1
+    fi
+    if as_user git diff --name-only "$local_rev" HEAD | grep -qx install-deps; then
+        ./install-deps
+    fi
+fi
+
+draw_type=$(sed -n 's/^Visuals_DrawType:STRING=//p' build/CMakeCache.txt)
+echo "Rebuilding (${draw_type:-unknown} mode)..."
+cmake --build build --target cathook -- -j"$(grep -c '^processor' /proc/cpuinfo)"
+./install-data >/dev/null
+echo "Updated to $(as_user git rev-parse --short HEAD). Unload with END or restart TF2, then ./attach to load the new build."

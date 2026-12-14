@@ -185,13 +185,55 @@ add_custom_target(data
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         VERBATIM)
 
-set(TF2_LINUX64_DIR "/run/media/sex/tf/SteamLibrary/steamapps/common/Team Fortress 2/bin/linux64" CACHE PATH "TF2 linux64 binary directory for libtier0/libvstdlib")
+set(TF2_LINUX64_DIR "" CACHE PATH "TF2 linux64 binary directory for libtier0/libvstdlib")
+if(NOT EXISTS "${TF2_LINUX64_DIR}/libtier0.so" AND DEFINED ENV{TF2_LINUX64_DIR})
+    set(TF2_LINUX64_DIR "$ENV{TF2_LINUX64_DIR}" CACHE PATH "TF2 linux64 binary directory for libtier0/libvstdlib" FORCE)
+endif()
 if(NOT EXISTS "${TF2_LINUX64_DIR}/libtier0.so")
-    foreach(_tf2_candidate
-            "/run/media/sex/tf/SteamLibrary/steamapps/common/Team Fortress 2/bin/linux64"
-            "/run/media/sex/Nowy/SteamLibrary/steamapps/common/Team Fortress 2/bin/linux64"
-            "$ENV{HOME}/.local/share/Steam/steamapps/common/Team Fortress 2/bin/linux64"
-            "$ENV{HOME}/.steam/steam/steamapps/common/Team Fortress 2/bin/linux64")
+    set(_tf2_homes "$ENV{HOME}")
+    if(DEFINED ENV{SUDO_USER} AND NOT "$ENV{SUDO_USER}" STREQUAL "root")
+        set(_tf2_sudo_home "/home/$ENV{SUDO_USER}")
+        execute_process(COMMAND getent passwd "$ENV{SUDO_USER}"
+                OUTPUT_VARIABLE _tf2_passwd OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        string(REPLACE ":" ";" _tf2_passwd "${_tf2_passwd}")
+        list(LENGTH _tf2_passwd _tf2_passwd_len)
+        if(_tf2_passwd_len GREATER 5)
+            list(GET _tf2_passwd 5 _tf2_sudo_home)
+        endif()
+        set(_tf2_homes "${_tf2_sudo_home}" ${_tf2_homes})
+    endif()
+
+    set(_tf2_steam_roots)
+    foreach(_tf2_home IN LISTS _tf2_homes)
+        list(APPEND _tf2_steam_roots
+                "${_tf2_home}/.local/share/Steam"
+                "${_tf2_home}/.steam/steam"
+                "${_tf2_home}/.steam/root"
+                "${_tf2_home}/.steam/debian-installation"
+                "${_tf2_home}/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+                "${_tf2_home}/snap/steam/common/.local/share/Steam")
+    endforeach()
+
+    set(_tf2_libraries)
+    foreach(_tf2_root IN LISTS _tf2_steam_roots)
+        if(NOT EXISTS "${_tf2_root}/steamapps")
+            continue()
+        endif()
+        list(APPEND _tf2_libraries "${_tf2_root}")
+        if(EXISTS "${_tf2_root}/steamapps/libraryfolders.vdf")
+            file(STRINGS "${_tf2_root}/steamapps/libraryfolders.vdf" _tf2_vdf_lines REGEX "\"path\"")
+            foreach(_tf2_line IN LISTS _tf2_vdf_lines)
+                if(_tf2_line MATCHES "\"path\"[ \t]+\"([^\"]+)\"")
+                    list(APPEND _tf2_libraries "${CMAKE_MATCH_1}")
+                endif()
+            endforeach()
+        endif()
+    endforeach()
+    list(APPEND _tf2_libraries "/run/media/sex/tf/SteamLibrary" "/run/media/sex/Nowy/SteamLibrary")
+    list(REMOVE_DUPLICATES _tf2_libraries)
+
+    foreach(_tf2_library IN LISTS _tf2_libraries)
+        set(_tf2_candidate "${_tf2_library}/steamapps/common/Team Fortress 2/bin/linux64")
         if(EXISTS "${_tf2_candidate}/libtier0.so")
             set(TF2_LINUX64_DIR "${_tf2_candidate}" CACHE PATH "TF2 linux64 binary directory for libtier0/libvstdlib" FORCE)
             break()
@@ -199,8 +241,11 @@ if(NOT EXISTS "${TF2_LINUX64_DIR}/libtier0.so")
     endforeach()
 endif()
 if(NOT EXISTS "${TF2_LINUX64_DIR}/libtier0.so")
-    message(FATAL_ERROR "TF2 linux64 binaries not found (libtier0.so). Set TF2_LINUX64_DIR.")
+    string(REPLACE ";" "\n    " _tf2_searched "${_tf2_steam_roots};${_tf2_libraries}")
+    message(FATAL_ERROR "TF2 linux64 binaries not found (libtier0.so). Checked these Steam folders and libraries:\n    ${_tf2_searched}\n"
+            "Pass -DTF2_LINUX64_DIR=\"/path/to/Team Fortress 2/bin/linux64\" or export TF2_LINUX64_DIR before ./install-all.")
 endif()
+message(STATUS "TF2 linux64 binaries: ${TF2_LINUX64_DIR}")
 target_link_directories(cathook PRIVATE "${TF2_LINUX64_DIR}")
 target_link_libraries(cathook
         "${CMAKE_SOURCE_DIR}/libs/funchook/libfunchook.a"

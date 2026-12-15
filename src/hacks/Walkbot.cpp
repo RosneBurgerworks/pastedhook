@@ -6,6 +6,7 @@
  */
 
 #include "common.hpp"
+#include "hacks/Keybinds.hpp"
 #include "hack.hpp"
 
 #include <boost/algorithm/string.hpp>
@@ -1190,6 +1191,8 @@ static void cm()
     case WB_RECORDING:
     {
         UpdateClosestNode();
+        if (recording_key)
+            hacks::shared::keybinds::Report("Walkbot record", recording_key, hacks::shared::keybinds::Mode::Hold, recording_key.isKeyDown());
         if (recording_key.isKeyDown() and ShouldSpawnNode())
         {
             RecordNode();

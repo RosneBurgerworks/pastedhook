@@ -6,6 +6,7 @@
  */
 
 #include "lagcomp.hpp"
+#include "hacks/Keybinds.hpp"
 #include <hacks/Aimbot.hpp>
 #include <hacks/CatBot.hpp>
 #include <hacks/AntiAim.hpp>
@@ -223,95 +224,187 @@ inline bool shouldBacktrack(CachedEntity *ent)
     return true;
 }
 
-// Engine bullets trace with MASK_SHOT (verified in C_BaseEntity_FireBullets):
-// debris stops bullets, grates do not, and HITBOX enables accurate hitbox tests.
-static constexpr unsigned int kBulletTraceMask = MASK_SHOT;
+static constexpr unsigned int BULLET_MASK  = MASK_SOLID | CONTENTS_HITBOX;
+static constexpr float BULLET_RANGE         = 8192.0f;
+static constexpr int HITSCAN_TRACE_BUDGET   = 32;
+static constexpr int MAX_HITBOX_POINTS      = 15;
+static constexpr float MIN_POINT_SCALE      = 0.1f;
+static constexpr float MAX_POINT_SCALE      = 0.95f;
+static constexpr int BODY_HITBOX_ORDER[]    = { hitbox_t::spine_2, hitbox_t::spine_1, hitbox_t::spine_3, hitbox_t::spine_0, hitbox_t::pelvis, hitbox_t::head, hitbox_t::upperArm_L, hitbox_t::upperArm_R, hitbox_t::hip_L, hitbox_t::hip_R, hitbox_t::knee_L, hitbox_t::knee_R, hitbox_t::foot_L, hitbox_t::foot_R, hitbox_t::lowerArm_L, hitbox_t::lowerArm_R, hitbox_t::hand_L, hitbox_t::hand_R };
+static constexpr float FACE_DIRECTIONS[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
 
-static bool HitscanPointVisible(CachedEntity *ent, const Vector &point, int hitbox)
+static settings::Float multipoint_scale{ "aimbot.multipoint.scale", "0.75" };
+
+class FilterShot : public trace::FilterDefault
+{
+public:
+    IClientEntity *target = nullptr;
+
+    bool ShouldHitEntity(IHandleEntity *handle, int mask) override
+    {
+        if (handle && (IClientEntity *) handle == target)
+            return false;
+        return trace::FilterDefault::ShouldHitEntity(handle, mask);
+    }
+};
+
+static FilterShot filter_shot;
+
+struct box_hit
+{
+    int hitbox     = -1;
+    float fraction = FLT_MAX;
+};
+
+static bool headshotMatters()
+{
+    if (CE_BAD(LOCAL_W))
+        return false;
+    if (g_pLocalPlayer->holding_sniper_rifle)
+        return CanHeadshot();
+    return IsAmbassador(LOCAL_W) && AmbassadorCanHeadshot();
+}
+
+static bool rayEntersBox(const matrix3x4_t &bone, const mstudiobbox_t *box, const Vector &start, const Vector &delta, float &enter)
+{
+    const Vector origin(bone[0][3], bone[1][3], bone[2][3]);
+    const Vector relative = start - origin;
+    float near_t = 0.0f, far_t = 1.0f;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const Vector column(bone[0][axis], bone[1][axis], bone[2][axis]);
+        const float scale_sq = column.LengthSqr();
+        if (scale_sq <= 0.0f)
+            return false;
+        const float local = relative.Dot(column) / scale_sq;
+        const float step  = delta.Dot(column) / scale_sq;
+        if (std::fabs(step) < 1e-9f)
+        {
+            if (local < box->bbmin[axis] || local > box->bbmax[axis])
+                return false;
+            continue;
+        }
+        float t0 = (box->bbmin[axis] - local) / step;
+        float t1 = (box->bbmax[axis] - local) / step;
+        if (t0 > t1)
+            std::swap(t0, t1);
+        near_t = std::max(near_t, t0);
+        far_t  = std::min(far_t, t1);
+        if (near_t > far_t)
+            return false;
+    }
+    enter = near_t;
+    return true;
+}
+
+static box_hit firstHitbox(CachedEntity *ent, const Vector &start, const Vector &delta)
+{
+    box_hit best;
+    const int count = ent->hitboxes.GetNumHitboxes();
+    for (int i = 0; i < count; ++i)
+    {
+        auto *hb = ent->hitboxes.GetHitbox(i);
+        if (!hb || !hb->bbox)
+            continue;
+        const int bone = hb->bbox->bone;
+        if (bone < 0 || bone >= (int) ent->hitboxes.bones.size())
+            continue;
+        float enter;
+        if (rayEntersBox(ent->hitboxes.bones[bone], hb->bbox, start, delta, enter) && enter < best.fraction)
+        {
+            best.hitbox   = i;
+            best.fraction = enter;
+        }
+    }
+    return best;
+}
+
+static bool pathClear(CachedEntity *ent, const Vector &start, const Vector &end)
 {
     trace_t tr{};
-    if (!IsEntityVectorVisible(ent, point, true, kBulletTraceMask, &tr, true))
+    Ray_t ray;
+    ray.Init(start, end);
+    filter_shot.SetSelf(RAW_ENT(LOCAL_E));
+    filter_shot.target = RAW_ENT(ent);
+    g_ITrace->TraceRay(ray, BULLET_MASK, &filter_shot, &tr);
+    return !tr.startsolid && tr.fraction >= 1.0f;
+}
+
+static bool shotLands(CachedEntity *ent, const Vector &eye, const Vector &direction, int wanted, bool exact, int &budget)
+{
+    const Vector delta = direction * BULLET_RANGE;
+    const box_hit hit  = firstHitbox(ent, eye, delta);
+    if (hit.hitbox < 0 || (exact && hit.hitbox != wanted) || budget <= 0)
         return false;
-    return ent->m_Type() != ENTITY_PLAYER || hitbox < 0 || tr.hitbox == hitbox;
+    --budget;
+    return pathClear(ent, eye, eye + delta * hit.fraction);
+}
+
+static int hitboxPoints(CachedEntity *ent, int hitbox, Vector out[MAX_HITBOX_POINTS])
+{
+    auto *hb = ent->hitboxes.GetHitbox(hitbox);
+    if (!hb || !hb->bbox)
+        return 0;
+    const int bone = hb->bbox->bone;
+    if (bone < 0 || bone >= (int) ent->hitboxes.bones.size())
+        return 0;
+    const matrix3x4_t &matrix = ent->hitboxes.bones[bone];
+    const Vector center       = (hb->bbox->bbmin + hb->bbox->bbmax) * 0.5f;
+    int n                     = 0;
+    VectorTransform(center, matrix, out[n++]);
+    if (!*multipoint)
+        return n;
+    const Vector half = (hb->bbox->bbmax - hb->bbox->bbmin) * 0.5f * std::clamp(*multipoint_scale, MIN_POINT_SCALE, MAX_POINT_SCALE);
+    for (const auto &face : FACE_DIRECTIONS)
+        VectorTransform(center + Vector(face[0] * half.x, face[1] * half.y, face[2] * half.z), matrix, out[n++]);
+    for (int corner = 0; corner < 8; ++corner)
+        VectorTransform(center + Vector((corner & 1) ? half.x : -half.x, (corner & 2) ? half.y : -half.y, (corner & 4) ? half.z : -half.z), matrix, out[n++]);
+    return n;
+}
+
+static bool hitboxShot(CachedEntity *ent, int hitbox, bool exact, int &budget, Vector &out)
+{
+    Vector points[MAX_HITBOX_POINTS];
+    const int n      = hitboxPoints(ent, hitbox, points);
+    const Vector eye = g_pLocalPlayer->v_Eye;
+    for (int i = 0; i < n && budget > 0; ++i)
+    {
+        Vector direction = points[i] - eye;
+        if (direction.NormalizeInPlace() < 1.0f)
+            continue;
+        if (shotLands(ent, eye, direction, hitbox, exact, budget))
+        {
+            out = points[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool entityShotLands(CachedEntity *ent, const Vector &eye, const Vector &direction)
+{
+    trace_t tr{};
+    Ray_t ray;
+    ray.Init(eye, eye + direction * BULLET_RANGE);
+    trace::filter_default.SetSelf(RAW_ENT(LOCAL_E));
+    g_ITrace->TraceRay(ray, BULLET_MASK, &trace::filter_default, &tr);
+    return (IClientEntity *) tr.m_pEnt == RAW_ENT(ent);
 }
 
 static bool BulletRayOnHitbox(const AimbotTarget_t &target)
 {
     if (!target.ent || CE_BAD(LOCAL_E))
         return false;
-
     Vector ang = current_user_cmd->viewangles;
     if (netvar.vecPunchAngle)
         ang += CE_VECTOR(LOCAL_E, netvar.vecPunchAngle);
-
     Vector forward;
     AngleVectors2(VectorToQAngle(ang), &forward);
-
-    trace_t tr{};
-    Ray_t ray;
-    trace::filter_default.SetSelf(RAW_ENT(LOCAL_E));
-    ray.Init(g_pLocalPlayer->v_Eye, g_pLocalPlayer->v_Eye + forward * 8192.0f);
-    g_ITrace->TraceRay(ray, kBulletTraceMask, &trace::filter_default, &tr);
-
-    if ((IClientEntity *) tr.m_pEnt != RAW_ENT(target.ent))
-        return false;
-    return target.ent->m_Type() != ENTITY_PLAYER || tr.hitbox == target.hitbox;
-}
-
-static bool HitscanBestPoint(CachedEntity *ent, int hitbox, Vector &out)
-{
-    auto *hb = ent->hitboxes.GetHitbox(hitbox);
-    if (!hb)
-        return false;
-
-    if (!*multipoint)
-    {
-        if (!HitscanPointVisible(ent, hb->center, hitbox))
-            return false;
-        out = hb->center;
-        return true;
-    }
-
-    matrix3x4_t *bones = ent->hitboxes.GetBones();
-    if (!bones || !hb->bbox)
-        return false;
-    const int bone = hb->bbox->bone;
-    if (bone < 0 || bone >= (int) ent->hitboxes.bones.size())
-        return false;
-
-    const Vector local_center = (hb->bbox->bbmin + hb->bbox->bbmax) * 0.5f;
-    const Vector half         = (hb->bbox->bbmax - hb->bbox->bbmin) * 0.5f * 0.85f;
-    Vector points[8];
-    int n = 0;
-    auto add = [&](float x, float y, float z) {
-        Vector local(local_center.x + x, local_center.y + y, local_center.z + z);
-        VectorTransform(local, bones[bone], points[n++]);
-    };
-    add(0, 0, 0);
-    add(half.x, 0, 0);
-    add(-half.x, 0, 0);
-    add(0, 0, half.z);
-    add(0, 0, -half.z);
-    add(0, half.y, 0);
-    add(0, -half.y, 0);
-
-    float best = FLT_MAX;
-    bool found = false;
-    for (int i = 0; i < n; ++i)
-    {
-        if (!HitscanPointVisible(ent, points[i], hitbox))
-            continue;
-        const float dist = points[i].DistToSqr(points[0]);
-        if (!found || dist < best)
-        {
-            best = dist;
-            out  = points[i];
-            found = true;
-            if (dist < 0.01f)
-                return true;
-        }
-    }
-    return found;
+    if (target.ent->m_Type() != ENTITY_PLAYER)
+        return entityShotLands(target.ent, g_pLocalPlayer->v_Eye, forward);
+    int budget       = 1;
+    const bool exact = target.hitbox == hitbox_t::head && headshotMatters();
+    return shotLands(target.ent, g_pLocalPlayer->v_Eye, forward, target.hitbox, exact, budget);
 }
 
 static bool HitscanResolve(AimbotTarget_t &t)
@@ -322,49 +415,46 @@ static bool HitscanResolve(AimbotTarget_t &t)
 
     if (ent->m_Type() == ENTITY_PLAYER)
     {
-        int boxes[9];
+        int order[HITBOXES_SIZE + 1];
         int count = 0;
-        auto add  = [&](int hb) {
-            if (hb < 0 || count >= 9)
+        auto add  = [&](int hb)
+        {
+            if (hb < 0 || hb >= HITBOXES_SIZE || count >= HITBOXES_SIZE + 1)
                 return;
             for (int i = 0; i < count; ++i)
-            {
-                if (boxes[i] == hb)
+                if (order[i] == hb)
                     return;
-            }
-            boxes[count++] = hb;
+            order[count++] = hb;
         };
-
         add(t.hitbox);
-        add(hitbox_t::head);
-        add(hitbox_t::spine_1);
-        add(hitbox_t::pelvis);
-        add(hitbox_t::spine_0);
-        add(hitbox_t::spine_2);
-        add(hitbox_t::spine_3);
-        add(hitbox_t::foot_L);
-        add(hitbox_t::foot_R);
+        for (int hb : BODY_HITBOX_ORDER)
+            add(hb);
 
-        for (int i = 0; i < count; ++i)
+        const int available = ent->hitboxes.GetNumHitboxes();
+        const bool exact    = t.hitbox == hitbox_t::head && headshotMatters();
+        int budget          = HITSCAN_TRACE_BUDGET;
+        for (int i = 0; i < count && budget > 0; ++i)
         {
-            Vector point;
-            if (!HitscanBestPoint(ent, boxes[i], point))
+            const int hb = order[i];
+            if (hb >= available)
                 continue;
-
-            t.hitbox        = boxes[i];
-            t.aim_position  = point;
-            t.visible       = true;
-            t.predict_tick  = tickcount;
-            t.fov           = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, point);
+            Vector point;
+            if (!hitboxShot(ent, hb, exact && hb == hitbox_t::head, budget, point))
+                continue;
+            t.hitbox       = hb;
+            t.aim_position = point;
+            t.visible      = true;
+            t.predict_tick = tickcount;
+            t.fov          = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, point);
             return true;
         }
         return false;
     }
 
     const Vector point = PredictEntity(t);
-    if (!HitscanPointVisible(ent, point, -1))
+    Vector direction   = point - g_pLocalPlayer->v_Eye;
+    if (direction.NormalizeInPlace() < 1.0f || !entityShotLands(ent, g_pLocalPlayer->v_Eye, direction))
         return false;
-
     t.aim_position = point;
     t.visible      = true;
     return true;
@@ -1824,6 +1914,7 @@ bool UpdateAimkey()
         default:
             break;
         }
+        hacks::shared::keybinds::Report("Aimbot", aimkey, hacks::shared::keybinds::FromKeyMode(*aimkey_mode), allow_aimkey);
         // Huntsman and Loose Cannon need special logic since we aim upon m1 being released
         if (!autoshoot && CE_GOOD(LOCAL_W) && (LOCAL_W->m_iClassID() == CL_CLASS(CTFCompoundBow) || LOCAL_W->m_iClassID() == CL_CLASS(CTFCannon)))
         {

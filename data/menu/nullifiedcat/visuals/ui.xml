@@ -26,4 +26,12 @@
             <AutoVariable width="fill" target="mc_health.size" label="MC healthbar size"/>
         </List>
     </Box>
+    <Box padding="12 6 6 6" width="content" height="content" name="Keybinds" x="200">
+        <List width="180">
+            <AutoVariable width="fill" target="keybinds.enable" label="Keybinds indicator" tooltip="Draws a panel listing your bound keys for features that are running. Active binds are green; hold, release or toggle shows how the key works."/>
+            <AutoVariable width="fill" target="keybinds.show-inactive" label="Show inactive" tooltip="Also list bound keys that are not doing anything right now, greyed out. Off shows only the active ones."/>
+            <AutoVariable width="fill" target="keybinds.x" label="X position" min="0" max="3840"/>
+            <AutoVariable width="fill" target="keybinds.y" label="Y position" min="0" max="2160"/>
+        </List>
+    </Box>
 </Tab>

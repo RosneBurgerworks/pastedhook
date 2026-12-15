@@ -219,7 +219,7 @@ void MoveToTick(const BacktrackData &data)
     typedef BoneCache *(*GetBoneCache_t)(uintptr_t);
     typedef void (*BoneCacheUpdateBones_t)(BoneCache *, matrix3x4_t * bones, unsigned, float time);
     static auto bone_handle_insn                = gSignatures.GetClientSignature(sigs::base_animating_bone_handle);
-    static auto hitbox_bone_cache_handle_offset = bone_handle_insn ? *(unsigned *) (bone_handle_insn + 24) : 0u;
+    static auto hitbox_bone_cache_handle_offset = bone_handle_insn ? *(unsigned *) (bone_handle_insn + 3) : 0u;
     static auto studio_get_bone_cache           = (GetBoneCache_t) gSignatures.GetClientSignature(sigs::studio_get_bone_cache);
     static auto bone_cache_update_bones         = (BoneCacheUpdateBones_t) gSignatures.GetClientSignature(sigs::studio_bone_cache_update_bones);
 

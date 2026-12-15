@@ -7,6 +7,7 @@
  */
 
 #include "lagcomp.hpp"
+#include "hacks/Keybinds.hpp"
 #include "hitrate.hpp"
 #include "hacks/PSilent.hpp"
 #include "common.hpp"
@@ -156,6 +157,7 @@ static bool updateKey()
         default:
             break;
         }
+        hacks::shared::keybinds::Report("Perfect silent", aimkey, hacks::shared::keybinds::FromKeyMode(*aimkey_mode), allow);
         pressed_last_tick = down;
     }
     return allow;

@@ -55,6 +55,8 @@ int GetBytes(const char *x)
     return GetBits(x[0]) << 4 | GetBits(x[1]);
 }
 
+static bool quiet_scan = false;
+
 uintptr_t CSignature::dwFindPattern(uintptr_t dwAddress, uintptr_t dwLength, const char *szPattern)
 {
     const char *pattern  = szPattern;
@@ -92,6 +94,8 @@ uintptr_t CSignature::dwFindPattern(uintptr_t dwAddress, uintptr_t dwLength, con
             firstMatch = 0;
         }
     }
+    if (quiet_scan)
+        return 0;
     logging::Info("THIS IS SERIOUS: Could not locate signature: "
                   "\n============\n\"%s\"\n============",
                   szPattern);
@@ -192,6 +196,13 @@ uintptr_t CSignature::GetMaterialSystemSignature(const char *chPattern)
 uintptr_t CSignature::GetSteamClientSignature(const char *chPattern)
 {
     return GetSignature(chPattern, sharedobj::steamclient(), CSignature_space::steamclient);
+}
+uintptr_t CSignature::GetSteamClientSignatureQuiet(const char *chPattern)
+{
+    quiet_scan            = true;
+    const uintptr_t found = GetSteamClientSignature(chPattern);
+    quiet_scan            = false;
+    return found;
 }
 
 CSignature gSignatures;

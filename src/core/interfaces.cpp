@@ -161,7 +161,7 @@ static IUniformRandomStream *ResolveUniformStream()
 void ClientState::InitLayout(void *self, const std::uint8_t *lea, const std::uint8_t *force_full, const std::uint8_t *cl_move)
 {
     Layout live;
-    if (lea && lea[7] == 0x4C && lea[8] == 0x8B && lea[9] == 0x40)
+    if (lea && (lea[7] == 0x48 || lea[7] == 0x4C) && lea[8] == 0x8B && lea[9] == 0x40)
         live.m_NetChannel = lea[10];
     if (force_full && force_full[0] == 0x83 && force_full[1] == 0xBF)
         live.m_nDeltaTick = uint32_t(*reinterpret_cast<const int *>(force_full + 2));
@@ -226,6 +226,12 @@ void CNetChan::InitLayout(const std::uint8_t *get_seq, const std::uint8_t *set_c
         live.m_nOutReliableState = get_rel[7];
         live.m_nInReliableState  = get_rel[17];
         live.m_nChokedPackets    = get_rel[27];
+    }
+    else if (get_rel && get_rel[0] == 0x48 && get_rel[1] == 0x85 && get_rel[2] == 0xF6 && get_rel[3] == 0x48 && get_rel[4] == 0x89 && get_rel[5] == 0xF8 && get_rel[8] == 0x8B && get_rel[9] == 0x7F && get_rel[18] == 0x8B && get_rel[19] == 0x70 && get_rel[28] == 0x8B && get_rel[29] == 0x50)
+    {
+        live.m_nOutReliableState = get_rel[10];
+        live.m_nInReliableState  = get_rel[20];
+        live.m_nChokedPackets    = get_rel[30];
     }
     layout() = live;
     logging::Info("CNetChan layout out=%x in=%x ack=%x outrel=%x inrel=%x choke=%x", live.m_nOutSequenceNr, live.m_nInSequenceNr, live.m_nOutSequenceNrAck, live.m_nOutReliableState, live.m_nInReliableState, live.m_nChokedPackets);

@@ -37,6 +37,7 @@
                     <Option name="Contracker" target="remove.contracker"/>
                     <Option name="Scope" target="remove.scope"/>
                     <Option name="Zoom / keep rifle" target="remove.zoom"/>
+                    <Option name="Visual recoil" target="visual.no-shake"/>
                 </MultiSelect>
             </LabeledObject>
         </List>

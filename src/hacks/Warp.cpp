@@ -6,6 +6,7 @@
  */
 
 #include "common.hpp"
+#include "hacks/Keybinds.hpp"
 #if ENABLE_VISUALS
     #include "drawing.hpp"
 #endif
@@ -264,6 +265,10 @@ void PrepareShift()
     if (!hacks::tf2::tickbase::Active())
         return;
     hacks::tf2::tickbase::PollDoubletapKey();
+    if (charge_key)
+        hacks::shared::keybinds::Report("Warp charge", charge_key, hacks::shared::keybinds::Mode::Hold, charge_key.isKeyDown());
+    if (enabled && warp_key)
+        hacks::shared::keybinds::Report("Warp", warp_key, hacks::shared::keybinds::Mode::Hold, warp_key.isKeyDown());
     if (charge_key && charge_key.isKeyDown())
         hacks::tf2::tickbase::QueueRecharge();
     if (!enabled || !should_warp)

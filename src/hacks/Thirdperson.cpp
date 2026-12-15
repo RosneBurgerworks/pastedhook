@@ -3,6 +3,7 @@
 */
 
 #include <hacks/Thirdperson.hpp>
+#include "hacks/Keybinds.hpp"
 #include <settings/Bool.hpp>
 #include <localplayer.hpp>
 #include <entitycache.hpp>
@@ -33,6 +34,8 @@ void frameStageNotify()
     {
         tp_key_down = false;
     }
+    if (thirdperson_key)
+        hacks::shared::keybinds::Report("Thirdperson", thirdperson_key, hacks::shared::keybinds::Mode::Toggle, *enable);
 
     static bool was_tp{ false };
     if (enable && disable_zoomed && g_pLocalPlayer->holding_sniper_rifle)

@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "hacks/Keybinds.hpp"
 #include "Tickbase.hpp"
 #include "Warp.hpp"
 #include "PSilent.hpp"
@@ -137,6 +138,7 @@ static bool UpdateDTKey()
         default:
             break;
         }
+        hacks::shared::keybinds::Report("Doubletap", dt_key, hacks::shared::keybinds::FromKeyMode(*dt_key_mode), allow);
         pressed_last_tick = down;
     }
     return allow;

@@ -310,6 +310,16 @@ static void UnHookFs()
 }
 
 #if ENABLE_TEXTMODE
+static uintptr_t relCallTarget(uintptr_t site, size_t offset)
+{
+    if (!site)
+        return 0;
+    const auto *insn = reinterpret_cast<const uint8_t *>(site + offset);
+    if (insn[0] != 0xE8)
+        return 0;
+    return site + offset + 5 + *reinterpret_cast<const int32_t *>(insn + 1);
+}
+
 static InitRoutineEarly nullify_textmode(
     []()
     {
@@ -326,7 +336,9 @@ static InitRoutineEarly nullify_textmode(
         sdl_hidden.Patch();
         sdl_skip_vk.Patch();
         sdl_show_resize.Patch();
-        sdl_show_create.Patch();
+        const uintptr_t show_window = relCallTarget(gSignatures.GetLauncherSignature(sigs::sdl_show_window_resize), 0x4);
+        if (show_window && relCallTarget(gSignatures.GetLauncherSignature(sigs::sdl_show_window_after_create), 0x4) == show_window)
+            sdl_show_create.Patch();
         sdl_show_present.Patch();
         patch5.Patch();
         patch6.Patch();

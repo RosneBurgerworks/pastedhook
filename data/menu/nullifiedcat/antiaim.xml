@@ -2,9 +2,11 @@
     <Box padding="12 6 6 6" width="content" height="content" name="Anti-aim">
         <List width="168">
             <AutoVariable width="fill" target="antiaim.enable" label="Enable"/>
-            <AutoVariable width="fill" target="antiaim.draw-fakes" label="Real/fake indicator" tooltip="Show where your real and fake yaws point, as REAL/FAKE markers around your feet."/>
-            <AutoVariable width="fill" target="antiaim.draw-fakes.lines" label="Indicator lines"/>
-            <AutoVariable width="fill" target="antiaim.draw-fakes.distance" label="Indicator distance" min="8" max="512" step="1"/>
+            <AutoVariable width="fill" target="antiaim.indicator.labels" label="Anti-aim indicator" tooltip="Labels above your head showing the anti-aim that is active right now: real and fake yaw modes with their angle relative to where you look, manual direction, pitch or anti-resolver state, and AA PAUSED while shooting or otherwise suppressed."/>
+            <AutoVariable width="fill" target="antiaim.indicator.thirdperson-only" label="Indicator in thirdperson only" tooltip="Draw the labels and the REAL/FAKE markers only while the camera is in thirdperson."/>
+            <AutoVariable width="fill" target="antiaim.draw-fakes" label="Real/fake markers" tooltip="Show where your real and fake yaws point, as REAL/FAKE markers around your feet. Hidden while anti-aim is paused."/>
+            <AutoVariable width="fill" target="antiaim.draw-fakes.lines" label="Marker lines"/>
+            <AutoVariable width="fill" target="antiaim.draw-fakes.distance" label="Marker distance" min="8" max="512" step="1"/>
             <AutoVariable width="fill" target="antiaim.draw-fakes.real-color" label="Real color"/>
             <AutoVariable width="fill" target="antiaim.draw-fakes.fake-color" label="Fake color"/>
             <AutoVariable width="fill" target="antiaim.no-clamp" label="No clamping" tooltip="Don't clamp angles (keep pitch within ±89° and yaw within ±180°)."/>

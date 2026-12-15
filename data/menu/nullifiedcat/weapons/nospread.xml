@@ -29,7 +29,7 @@
             <AutoVariable width="fill" target="norecoil.projectile" label="Projectile" tooltip="Skipped automatically while nospread's projectile option is on, because that fixup already removes punch along with spread."/>
             <AutoVariable width="fill" target="norecoil.continuous" label="Every command" tooltip="Correct every command instead of only the ones that fire. Needed for charge weapons, which fire on button release."/>
             <AutoVariable width="fill" target="norecoil.max-punch" label="Punch cap" tooltip="Degrees. A punch read larger than this is treated as a bad read and left alone. 0 disables the check."/>
-            <AutoVariable width="fill" target="visual.no-shake" label="No view shake" tooltip="The render side half, from visuals: zeroes the punch angle while the frame is drawn so the screen does not kick. Separate from the correction above."/>
+            <AutoVariable width="fill" target="visual.no-shake" label="No visual recoil" tooltip="Render side only: hides the punch angle from the frame start until the frame ends, so neither the view nor the viewmodel kicks. Shots and prediction still see the real value. Separate from the correction above. Also under Visuals, Remove."/>
             <AutoVariable width="fill" target="norecoil.debug" label="Debug" tooltip="Log every correction. cat_norecoil_status prints the counters and the live punch angle."/>
         </List>
     </Box>

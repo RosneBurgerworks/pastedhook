@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "hacks/Keybinds.hpp"
 #include "crits.hpp"
 #include "WeaponData.hpp"
 #include "AntiCheatBypass.hpp"
@@ -668,6 +669,8 @@ static player_status *status_for(int idx)
 
 static void CreateMove()
 {
+    if (enabled && crit_key)
+        hacks::shared::keybinds::Report("Crits", crit_key, hacks::shared::keybinds::Mode::Hold, crit_key.isKeyDown());
     if (g_pPlayerResource->GetDamage(g_pLocalPlayer->entity_idx) < round_damage)
         round_damage = g_pPlayerResource->GetDamage(g_pLocalPlayer->entity_idx);
     cached_damage = g_pPlayerResource->GetDamage(g_pLocalPlayer->entity_idx) - melee_damage;

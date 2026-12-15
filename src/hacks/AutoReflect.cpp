@@ -6,6 +6,7 @@
  */
 
 #include "common.hpp"
+#include "hacks/Keybinds.hpp"
 #include <settings/Bool.hpp>
 
 namespace hacks::tf::autoreflect
@@ -113,6 +114,8 @@ static bool ShouldReflect(CachedEntity *ent)
 // Function called by game for movement
 static void CreateMove()
 {
+    if (enable && blastkey)
+        hacks::shared::keybinds::Report("Auto reflect", blastkey, hacks::shared::keybinds::Mode::Hold, blastkey.isKeyDown());
     // Check if user settings allow Auto Reflect
     if (!enable || CE_BAD(LOCAL_W) || (blastkey && !blastkey.isKeyDown()))
         return;

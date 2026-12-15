@@ -3,6 +3,7 @@
 //
 
 #include "common.hpp"
+#include "hacks/Keybinds.hpp"
 #include "settings/Bool.hpp"
 #include "settings/Int.hpp"
 #include "settings/Key.hpp"
@@ -231,6 +232,8 @@ static void SandwichAim()
         return;
     if (sandwichaim_aimkey)
     {
+        if (*sandwichaim_aimkey_mode == 1 || *sandwichaim_aimkey_mode == 2)
+            hacks::shared::keybinds::Report("Sandwich aim", sandwichaim_aimkey, hacks::shared::keybinds::FromKeyMode(*sandwichaim_aimkey_mode), sandwichaim_aimkey.isKeyDown() == (*sandwichaim_aimkey_mode == 1));
         switch (*sandwichaim_aimkey_mode)
         {
         case 1:
@@ -280,6 +283,8 @@ static void ChargeAimbot()
     if (!*charge_aim)
         return;
 #if !ENABLE_TEXTMODE
+    if (charge_key)
+        hacks::shared::keybinds::Report("Charge aim", charge_key, hacks::shared::keybinds::Mode::Hold, charge_key.isKeyDown());
     if (charge_key && !charge_key.isKeyDown())
         return;
 #endif

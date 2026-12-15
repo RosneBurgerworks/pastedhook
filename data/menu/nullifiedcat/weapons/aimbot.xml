@@ -89,7 +89,8 @@
                     <Option name="All" value="2"/>
                 </Select>
             </LabeledObject>
-            <AutoVariable width="fill" target="aimbot.multipoint" label="Multipoint"/>
+            <AutoVariable width="fill" target="aimbot.multipoint" label="Multipoint" tooltip="Also try face and corner points of each hitbox when its center is blocked."/>
+            <AutoVariable width="fill" target="aimbot.multipoint.scale" label="Multipoint scale" tooltip="How far toward the hitbox edges extra points go. Lower is safer against bone mismatch, higher finds more angles." min="0.1" max="0.95"/>
             <AutoVariable width="fill" target="aimbot.assistance.only" label="Assistance only" tooltip="Aimbot will only activate if your mouse has moved in the last half second."/>
             <AutoVariable width="fill" target="aimbot.lock-target" label="Lock target" tooltip="Lock onto a target until they die or leave your FOV."/>
             <AutoVariable width="fill" target="aimbot.target.ignore-non-rage" label="Rage only" tooltip="Only target players set to RAGE."/>

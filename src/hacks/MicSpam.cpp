@@ -3,11 +3,13 @@
 #include <settings/Bool.hpp>
 #include <settings/Float.hpp>
 #include <settings/String.hpp>
+#include <tier0/icommandline.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <atomic>
@@ -32,20 +34,29 @@ constexpr int SFM_READ         = 0x10;
 constexpr int MPG123_OK        = 0;
 constexpr int MPG123_NEW_FORMAT = -11;
 constexpr int MPG123_ENC_S16   = 0xD0;
+constexpr int MPG123_ADD_FLAGS = 2;
+constexpr long MPG123_QUIET    = 0x20;
+constexpr long MPG123_SKIP_ID3V2 = 0x2000;
 
 static const char *ROUTE_SCRIPT = R"SH(
-n=pastedhook_micspam
 k=default.configured.audio.source
 rate=$1
 switch=$2
-orig=$(pw-metadata -n default 0 "$k" 2>/dev/null | sed -n "s/^.*value:'\(.*\)' type:.*$/\1/p" | tail -n 1)
-case "$orig" in *"\"$n\""*) orig= ;; esac
+n=$3
+for t in pw-loopback pw-cat pw-cli pw-metadata; do command -v "$t" >/dev/null 2>&1 || exit 4; done
+pw-cli info 0 >/dev/null 2>&1 || exit 5
+getdef() { pw-metadata -n default 0 "$k" 2>/dev/null | sed -n "s/^.*value:'\(.*\)' type:.*$/\1/p" | tail -n 1; }
+orig=$(getdef)
+case "$orig" in *pastedhook_micspam*) orig= ;; esac
 pw-loopback -n "$n" -m '[ MONO ]' -i "{ \"media.class\": \"Audio/Sink\", \"node.name\": \"${n}_sink\", \"node.description\": \"pastedhook micspam sink\", \"audio.position\": [ MONO ], \"priority.session\": 0, \"priority.driver\": 0 }" -o "{ \"media.class\": \"Audio/Source\", \"node.name\": \"$n\", \"node.description\": \"pastedhook micspam\", \"audio.position\": [ MONO ], \"priority.session\": 0, \"priority.driver\": 0 }" </dev/null >/dev/null 2>&1 &
 lp=$!
 fin=0
 cleanup() {
   [ "$fin" = 1 ] && return
   fin=1
+  if [ "$switch" = 1 ]; then
+    case "$(getdef)" in *"\"$n\""*) ;; *) switch=0 ;; esac
+  fi
   if [ "$switch" = 1 ]; then
     if [ -n "$orig" ]; then pw-metadata -n default 0 "$k" "$orig" Spa:String:JSON >/dev/null 2>&1; else pw-metadata -n default -d 0 "$k" >/dev/null 2>&1; fi
   fi
@@ -61,7 +72,7 @@ while [ $i -lt 50 ]; do
 done
 if [ $i -ge 50 ]; then cleanup; exit 3; fi
 [ "$switch" = 1 ] && pw-metadata -n default 0 "$k" "{\"name\":\"$n\"}" Spa:String:JSON >/dev/null 2>&1
-pw-cat --playback --raw --format s16 --rate "$rate" --channels 1 --target "${n}_sink" -P '{ "node.name": "pastedhook_micspam_feed", "node.description": "pastedhook micspam feed", "node.dont-fallback": true, "node.dont-reconnect": true, "node.dont-move": true }' - >/dev/null 2>&1
+pw-cat --playback --raw --format s16 --rate "$rate" --channels 1 --target "${n}_sink" -P "{ \"node.name\": \"${n}_feed\", \"node.description\": \"pastedhook micspam feed\", \"node.dont-fallback\": true, \"node.dont-reconnect\": true, \"node.dont-move\": true }" - >/dev/null 2>&1
 code=$?
 cleanup
 exit $code
@@ -199,6 +210,9 @@ static bool decodeMpg123(const std::string &path, Pcm &out, const std::atomic<bo
     auto m_close       = (int (*)(void *)) dlsym(lib, "mpg123_close");
     auto m_delete      = (void (*)(void *)) dlsym(lib, "mpg123_delete");
     auto m_strerror    = (const char *(*) (int)) dlsym(lib, "mpg123_plain_strerror");
+    auto m_param       = (int (*)(void *, int, long, double)) dlsym(lib, "mpg123_param2");
+    if (!m_param)
+        m_param = (int (*)(void *, int, long, double)) dlsym(lib, "mpg123_param");
     bool ok            = false;
     if (m_new && m_open && m_getformat && m_format_none && m_format && m_read && m_close && m_delete)
     {
@@ -208,6 +222,8 @@ static bool decodeMpg123(const std::string &path, Pcm &out, const std::atomic<bo
         void *h = m_new(nullptr, &e);
         if (h)
         {
+            if (m_param)
+                m_param(h, MPG123_ADD_FLAGS, MPG123_QUIET | MPG123_SKIP_ID3V2, 0.0);
             long rate = 0;
             int ch = 0, enc = 0;
             if (m_open(h, path.c_str()) == MPG123_OK && m_getformat(h, &rate, &ch, &enc) == MPG123_OK && rate >= 8000 && rate <= 192000 && ch >= 1 && ch <= 2)
@@ -272,8 +288,67 @@ static bool decode(const std::string &path, Pcm &out, const std::atomic<bool> &s
     return false;
 }
 
+static bool isSocket(const std::string &path)
+{
+    struct stat st{};
+    return stat(path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode);
+}
+
+static std::string pipewireRuntimeDir(std::string &checked)
+{
+    const char *remote = getenv("PIPEWIRE_REMOTE");
+    std::string sock   = remote && *remote ? remote : "pipewire-0";
+    if (sock[0] == '/')
+        return isSocket(sock) ? "-" : "";
+    std::vector<std::string> dirs;
+    for (const char *var : { "PIPEWIRE_RUNTIME_DIR", "XDG_RUNTIME_DIR" })
+        if (const char *v = getenv(var); v && *v)
+            dirs.emplace_back(v);
+    dirs.push_back("/run/user/" + std::to_string(getuid()));
+    for (auto &d : dirs)
+    {
+        if (isSocket(d + "/" + sock))
+            return d;
+        checked += (checked.empty() ? "" : ", ") + d + "/" + sock;
+    }
+    return "";
+}
+
+static std::string nodeName()
+{
+    std::string id;
+    if (const char *v = getenv("CAT_BOT_ID"))
+        for (const char *c = v; *c && id.size() < 16; ++c)
+            if (isalnum((unsigned char) *c))
+                id += *c;
+    return id.empty() ? "pastedhook_micspam" : "pastedhook_micspam_b" + id;
+}
+
+static std::string routeError(int code)
+{
+    switch (code)
+    {
+    case 3:
+        return "the virtual mic node never appeared; is wireplumber running for this user?";
+    case 4:
+        return "pw-loopback, pw-cat, pw-cli or pw-metadata is missing; install pipewire-bin";
+    case 5:
+        return "could not connect to PipeWire";
+    default:
+        return "routing helper stopped (exit " + std::to_string(code) + ")";
+    }
+}
+
 static pid_t spawnRoute(int rate, bool switch_def, int &write_fd, std::string &err)
 {
+    std::string checked;
+    std::string pw_dir = pipewireRuntimeDir(checked);
+    if (pw_dir.empty())
+    {
+        err = "no PipeWire socket for uid " + std::to_string(getuid()) + " (checked " + checked + "); on a headless server run 'loginctl enable-linger' for the bot user so its PipeWire session stays up";
+        return -1;
+    }
+
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) != 0)
     {
@@ -304,12 +379,15 @@ static pid_t spawnRoute(int rate, bool switch_def, int &write_fd, std::string &e
 
     std::vector<char *> env;
     for (char **e = environ; e && *e; ++e)
-        if (strncmp(*e, "LD_PRELOAD=", 11) && strncmp(*e, "LD_LIBRARY_PATH=", 16))
+        if (strncmp(*e, "LD_PRELOAD=", 11) && strncmp(*e, "LD_LIBRARY_PATH=", 16) && strncmp(*e, "PIPEWIRE_RUNTIME_DIR=", 21))
             env.push_back(*e);
+    std::string pw_env = "PIPEWIRE_RUNTIME_DIR=" + pw_dir;
+    if (pw_dir != "-")
+        env.push_back(pw_env.data());
     env.push_back(nullptr);
 
-    std::string rate_s = std::to_string(rate), switch_s = switch_def ? "1" : "0";
-    char *argv[]       = { (char *) "sh", (char *) "-c", (char *) ROUTE_SCRIPT, (char *) "pastedhook-micspam", rate_s.data(), switch_s.data(), nullptr };
+    std::string rate_s = std::to_string(rate), switch_s = switch_def ? "1" : "0", node = nodeName();
+    char *argv[]       = { (char *) "sh", (char *) "-c", (char *) ROUTE_SCRIPT, (char *) "pastedhook-micspam", rate_s.data(), switch_s.data(), node.data(), nullptr };
 
     pid_t pid = -1;
     int rc    = posix_spawn(&pid, "/bin/sh", &fa, &at, argv, env.data());
@@ -433,7 +511,7 @@ static void worker(std::shared_ptr<Session> s)
     }
     if (broken && !s->stop)
     {
-        s->post("micspam: routing helper stopped (exit " + std::to_string(code) + "); needs pw-loopback, pw-cat and pw-metadata from PipeWire");
+        s->post("micspam: " + routeError(code));
         s->failed = true;
     }
     s->finished = true;
@@ -581,8 +659,18 @@ static void Paint()
     }
     else if (want)
     {
-        if (desiredKey() != failed_key)
-            start();
+        const std::string key = desiredKey();
+        if (key != failed_key)
+        {
+            if (CommandLine()->FindParm("-nosound"))
+            {
+                failed_key = key;
+                logging::Info("micspam: TF2 was started with -nosound, which keeps the engine from initializing voice; relaunch it without -nosound");
+                g_ICvar->ConsoleColorPrintf(MENU_COLOR, "micspam: TF2 was started with -nosound, which keeps the engine from initializing voice; relaunch it without -nosound\n");
+            }
+            else
+                start();
+        }
     }
     if (!want)
     {

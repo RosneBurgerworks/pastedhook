@@ -4,6 +4,7 @@
 */
 
 #include <MiscTemporary.hpp>
+#include "hacks/Keybinds.hpp"
 #include <settings/Float.hpp>
 #include "HookedMethods.hpp"
 
@@ -39,6 +40,8 @@ DEFINE_HOOKED_METHOD(OverrideView, void, void *this_, CViewSetup *setup)
     {
         setup->fov = *override_fov;
     }
+    if (zoom_key)
+        hacks::shared::keybinds::Report("Zoom", zoom_key, hacks::shared::keybinds::Mode::Hold, zoom_key.isKeyDown());
     if (zoom_key && zoom_key.isKeyDown())
     {
         auto default_fov               = g_ICvar->FindVar("default_fov");
@@ -86,6 +89,7 @@ DEFINE_HOOKED_METHOD(OverrideView, void, void *this_, CViewSetup *setup)
             freecam_is_toggled = !freecam_is_toggled;
             first_toggle       = true;
         }
+        hacks::shared::keybinds::Report("Freecam", freecam, hacks::shared::keybinds::Mode::Toggle, freecam_is_toggled);
         if (freecam_is_toggled)
         {
             if (first_toggle)

@@ -217,8 +217,8 @@ DEFINE_HOOKED_METHOD(SendNetMsg, bool, INetChannel *this_, INetMessage &msg, boo
     if (log_sent && msg.GetType() != 3 && msg.GetType() != 9)
     {
         if (!strcmp(msg.GetName(), "clc_CmdKeyValues"))
-            if ((KeyValues *) (((unsigned *) &msg)[4]))
-                ParseKeyValue((KeyValues *) (((unsigned *) &msg)[4]));
+            if (KeyValues *kv = ((KeyValues **) &msg)[4])
+                ParseKeyValue(kv);
         logging::Info("=> %s [%i] %s", msg.GetName(), msg.GetType(), msg.ToString());
         unsigned char buf[4096];
         bf_write buffer("cathook_debug_buffer", buf, 4096);

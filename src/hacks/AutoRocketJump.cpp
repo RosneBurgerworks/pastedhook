@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "hacks/Keybinds.hpp"
 #include "hacks/AutoRocketJump.hpp"
 #include "hacks/tf_weapon_ids.hpp"
 #include "hacks/Warp.hpp"
@@ -475,6 +476,8 @@ static void createMoveBeforePrediction()
     const bool key_edge  = key_down && !prev_key;
     prev_user_jump       = user_jump;
     prev_key             = key_down;
+    if (*enabled && key)
+        hacks::shared::keybinds::Report("Auto rocket jump", key, hacks::shared::keybinds::Mode::Hold, key_down);
 
     if (!*enabled || !holdingLauncher())
     {

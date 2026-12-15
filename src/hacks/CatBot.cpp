@@ -1272,6 +1272,16 @@ void update()
     }
 }
 
+static uintptr_t sdrAssertCall(const char *pattern, size_t offset, const char *legacy_pattern, size_t legacy_offset)
+{
+    if (uintptr_t site = CSignature::GetSteamClientSignatureQuiet(pattern))
+        return site + offset;
+    if (uintptr_t site = CSignature::GetSteamClientSignatureQuiet(legacy_pattern))
+        return site + legacy_offset;
+    logging::Info("SDR assert patch: no known steamclient.so build matched (%s)", sharedobj::steamclient().path.c_str());
+    return 0;
+}
+
 static std::unique_ptr<BytePatch> sdr_assert_reply_timeouts;
 static std::unique_ptr<BytePatch> sdr_assert_expecting_acks;
 static std::unique_ptr<BytePatch> sdr_assert_expecting_acks_b;
@@ -1279,10 +1289,10 @@ static std::unique_ptr<BytePatch> sdr_assert_expecting_acks_b;
 void init()
 {
     // g_IEventManager2->AddListener(&listener(), "player_death", false);
-    sdr_assert_reply_timeouts = std::make_unique<BytePatch>(gSignatures.GetSteamClientSignature, sigs::sdr_assert_reply_timeouts, 0x13, std::vector<unsigned char>{ 0xB0, 0x01, 0x90, 0x90, 0x90 });
+    sdr_assert_reply_timeouts = std::make_unique<BytePatch>(sdrAssertCall(sigs::sdr_assert_reply_timeouts, 0x13, sigs::sdr_assert_reply_timeouts_legacy, 0x13), std::vector<unsigned char>{ 0xB0, 0x01, 0x90, 0x90, 0x90 });
     // The "expecting acks" assert is inlined at two call sites; patch both.
-    sdr_assert_expecting_acks   = std::make_unique<BytePatch>(gSignatures.GetSteamClientSignature, sigs::sdr_assert_expecting_acks, 0x4C, std::vector<unsigned char>{ 0xB0, 0x01, 0x90, 0x90, 0x90 });
-    sdr_assert_expecting_acks_b = std::make_unique<BytePatch>(gSignatures.GetSteamClientSignature, sigs::sdr_assert_expecting_acks_b, 0x43, std::vector<unsigned char>{ 0xB0, 0x01, 0x90, 0x90, 0x90 });
+    sdr_assert_expecting_acks   = std::make_unique<BytePatch>(sdrAssertCall(sigs::sdr_assert_expecting_acks, 0x4C, sigs::sdr_assert_expecting_acks_legacy, 0x37), std::vector<unsigned char>{ 0xB0, 0x01, 0x90, 0x90, 0x90 });
+    sdr_assert_expecting_acks_b = std::make_unique<BytePatch>(sdrAssertCall(sigs::sdr_assert_expecting_acks_b, 0x43, sigs::sdr_assert_expecting_acks_b_legacy, 0x2F), std::vector<unsigned char>{ 0xB0, 0x01, 0x90, 0x90, 0x90 });
     sdr_assert_reply_timeouts->Patch();
     sdr_assert_expecting_acks->Patch();
     sdr_assert_expecting_acks_b->Patch();

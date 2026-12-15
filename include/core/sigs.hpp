@@ -24,7 +24,6 @@ constexpr const char* client_state_force_full_update =
   "83 BF B8 01 00 00 FF 74 ? 55 48 89 E5 53 48 89 FB 48 83 EC 08 E8";
 constexpr const char* client_mode_shared =
   "48 8D 05 ? ? ? ? 40 0F B6 F6 48 8B 38 48 8B 07 FF 60 58";
-
 constexpr const char* in_cond =
   "55 83 FE 1F 48 89 E5 41 54 49 89 FC 53 89 F3 7F ? 48 8D BF 00 01 00 00 E8 ? ? ? ? 49 8D 94 24 EC 00 00 00";
 constexpr const char* tfplayer_update_client_side_animation =
@@ -288,7 +287,6 @@ constexpr const char* match_desc_force_client_settings =
 constexpr const char* client_textmode_flag_store =
   "FF 50 50 85 C0 74 ? C6 05";
 constexpr const char* load_white_list =
-
   "55 48 89 E5 41 54 53 48 89 FB 48 83 EC 60 48 8B 07";
 constexpr const char* allow_secure_servers_flag_ref =
   "48 8D 05 ? ? ? ? 48 89 DF C6 00 00 48 8B 5D F8";
@@ -347,6 +345,12 @@ constexpr const char* sdr_assert_expecting_acks =
   "BE FF 02 00 00 FF 75 ? 48 8D 15 ? ? ? ? 8B 85 ? ? ? ? 41 89 D9 50 FF 75 ? 8B 85 ? ? ? ? 50 FF 75 ? 8B 85 ? ? ? ? 50 FF 75 ? 8B 85 ? ? ? ? 50 41 56 8B 85 ? ? ? ? 50 31 C0 41 57 48 8B 4D ? 48 8B 7D ? E8";
 constexpr const char* sdr_assert_expecting_acks_b =
   "BE FF 02 00 00 FF 75 ? 48 8D 15 ? ? ? ? 48 89 DF 8B 45 ? 50 FF 75 ? 8B 45 ? 50 FF 75 ? 8B 85 ? ? ? ? 50 FF 75 ? 8B 85 ? ? ? ? 50 FF 75 ? 8B 85 ? ? ? ? 50 31 C0 41 55 44 8B 45 ? E8";
+constexpr const char* sdr_assert_reply_timeouts_legacy =
+  "48 8D 15 ? ? ? ? BE 6B 17 00 00 48 8D 3D ? ? ? ? E8 ? ? ? ? 84 C0 0F 85 ? ? ? ? CC";
+constexpr const char* sdr_assert_expecting_acks_legacy =
+  "BE 33 03 00 00 48 8B 4D ? 48 8D 15 ? ? ? ? 48 8D 3D ? ? ? ? 50 8B 45 ? FF 75 ? 50 8B 45 ? 41 54 50 8B 45 ? FF 75 ? 50 8B 45 ? 41 56 50 31 C0 FF 75 ? E8";
+constexpr const char* sdr_assert_expecting_acks_b_legacy =
+  "BE 33 03 00 00 48 8B 4D ? 48 8D 3D ? ? ? ? 50 8B 45 ? FF 75 ? 50 8B 45 ? FF 75 ? 50 8B 45 ? FF 75 ? 50 31 C0 41 56 41 57 FF 75 ? E8";
 
 }
 #endif

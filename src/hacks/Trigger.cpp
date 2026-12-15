@@ -7,6 +7,7 @@
  */
 
 #include <hacks/Trigger.hpp>
+#include "hacks/Keybinds.hpp"
 #include "common.hpp"
 #include <PlayerTools.hpp>
 #include <settings/Bool.hpp>
@@ -520,6 +521,7 @@ bool UpdateAimkey()
             if (!trigger_key_flip)
                 allow_trigger_key = false;
         }
+        hacks::shared::keybinds::Report("Triggerbot", trigger_key, hacks::shared::keybinds::FromKeyMode(*trigger_key_mode), allow_trigger_key);
         pressed_last_tick = key_down;
     }
     // Return whether the aimkey allows aiming

@@ -13,7 +13,7 @@ namespace nullnexus
 {
 static settings::Boolean enabled("nullnexus.enabled", "true");
 static settings::Boolean anon("nullnexus.user.anon", "false");
-static settings::String address("nullnexus.host", "nullnexus.cathook.club");
+static settings::String address("nullnexus.host", "");
 static settings::String port("nullnexus.port", "3000");
 static settings::String endpoint("nullnexus.endpoint", "/api/v1/client");
 #if ENABLE_TEXTMODE

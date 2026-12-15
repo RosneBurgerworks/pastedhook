@@ -34,6 +34,50 @@ static bool nightmode_applied        = false;
 static int skybox_retries            = 0;
 static bool skybox_overridden        = false;
 
+constexpr uint32_t CALC_VIEW_INDEX = 299;
+
+typedef void (*CalcView_t)(IClientEntity *, Vector &, Vector &, float &, float &, float &);
+static CalcView_t calc_view_original = nullptr;
+static IClientEntity *calc_view_object = nullptr;
+static bool calc_view_unavailable     = false;
+
+static void CalcView_hook(IClientEntity *this_, Vector &origin, Vector &angles, float &znear, float &zfar, float &fov)
+{
+    if (!no_shake || !netvar.vecPunchAngle || !isHackActive())
+        return calc_view_original(this_, origin, angles, znear, zfar, fov);
+    Vector &punch      = NET_VECTOR(this_, netvar.vecPunchAngle);
+    const Vector saved = punch;
+    punch              = { 0.0f, 0.0f, 0.0f };
+    calc_view_original(this_, origin, angles, znear, zfar, fov);
+    punch = saved;
+}
+
+static void ensureCalcViewHook()
+{
+    if (calc_view_unavailable || CE_BAD(LOCAL_E))
+        return;
+    IClientEntity *ent = RAW_ENT(LOCAL_E);
+    if (hooks::localbaseent.IsHooked(ent))
+        return;
+    if (calc_view_object != ent)
+    {
+        hooks::localbaseent.vtable_ptr      = nullptr;
+        hooks::localbaseent.vtable_hooked   = nullptr;
+        hooks::localbaseent.vtable_original = nullptr;
+    }
+    hooks::localbaseent.Set(ent);
+    if (hooks::CountMethods(hooks::localbaseent.vtable_original) <= CALC_VIEW_INDEX + 1)
+    {
+        logging::Info("no-shake: local player vtable too short, visual recoil removal disabled");
+        hooks::localbaseent.vtable_ptr = nullptr;
+        calc_view_unavailable          = true;
+        return;
+    }
+    hooks::localbaseent.HookMethod(CalcView_hook, CALC_VIEW_INDEX, &calc_view_original);
+    hooks::localbaseent.Apply();
+    calc_view_object = ent;
+}
+
 // Which strings trigger this nightmode option
 std::vector<std::string> world_strings         = { "World" };
 std::vector<std::string> skybox_strings        = { "SkyBox" };
@@ -242,22 +286,15 @@ DEFINE_HOOKED_METHOD(FrameStageNotify, void, void *this_, ClientFrameStage_t sta
         PROF_SECTION(FSN_skinchanger);
         hacks::tf2::skinchanger::FrameStageNotify(stage);
     }
-    std::optional<Vector> backup_punch;
     if (isHackActive() && !g_Settings.bInvalid && stage == FRAME_RENDER_START)
     {
-        if (no_shake && netvar.vecPunchAngle && CE_GOOD(LOCAL_E) && LOCAL_E->m_bAlivePlayer())
-        {
-            backup_punch                                       = NET_VECTOR(RAW_ENT(LOCAL_E), netvar.vecPunchAngle);
-            NET_VECTOR(RAW_ENT(LOCAL_E), netvar.vecPunchAngle) = { 0.0f, 0.0f, 0.0f };
-        }
+        ensureCalcViewHook();
         hacks::tf::thirdperson::frameStageNotify();
 #if !ENFORCE_STREAM_SAFETY && ENABLE_VISUALS
         hacks::shared::misc::forceLocalDrawFrameStage();
 #endif
     }
     original::FrameStageNotify(this_, stage);
-    if (backup_punch)
-        NET_VECTOR(RAW_ENT(LOCAL_E), netvar.vecPunchAngle) = *backup_punch;
     if (isHackActive() && !g_Settings.bInvalid && stage == FRAME_RENDER_START)
         lagcomp::onRenderStart();
 }

@@ -469,7 +469,7 @@ void RectangleTextured(float x, float y, float w, float h, rgba_t color, Texture
     Vector2D scr_top_left = { x, y };
     Vector2D scr_top_right = { x + w, y };
     Vector2D scr_bottom_right = { x + w, y + h };
-    Vector2D scr_botton_left = { x, y + w };
+    Vector2D scr_botton_left = { x, y + h };
 
     if (angle != 0.0f)
     {
@@ -478,13 +478,14 @@ void RectangleTextured(float x, float y, float w, float h, rgba_t color, Texture
 
         auto f = [&](Vector2D &v)
         {
-            v.x = cx + cosf(angle) * (v.x - cx) - sinf(angle) * (v.y - cy);
-            v.y = cy + sinf(angle) * (v.x - cx) + cosf(angle) * (v.y - cy);
+            const float dx = v.x - cx, dy = v.y - cy;
+            v.x            = cx + cosf(angle) * dx - sinf(angle) * dy;
+            v.y            = cy + sinf(angle) * dx + cosf(angle) * dy;
         };
         f(scr_top_left);
         f(scr_top_right);
         f(scr_bottom_right);
-        f(scr_bottom_right);
+        f(scr_botton_left);
     }
 
     Vector2D tex_top_left = { tx / tex_width, ty / tex_height };

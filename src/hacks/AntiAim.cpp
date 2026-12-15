@@ -6,11 +6,14 @@
  */
 
 #include <hacks/hacklist.hpp>
+#include "hacks/Keybinds.hpp"
 #include <settings/Bool.hpp>
 #include <hacks/AntiAim.hpp>
 
 #include "common.hpp"
 #include "MiscTemporary.hpp"
+#include <chrono>
+#include <mutex>
 
 namespace hacks::shared::antiaim
 {
@@ -102,6 +105,19 @@ enum yaw_mode_t
 
 float cur_yaw[2] = { 0.0f, 0.0f };
 
+enum manual_dir_t
+{
+    MANUAL_NONE = 0,
+    MANUAL_LEFT,
+    MANUAL_RIGHT,
+    MANUAL_BACK,
+    MANUAL_FORWARD
+};
+
+static std::chrono::steady_clock::time_point last_applied{};
+static float last_view_yaw = 0.0f;
+static int last_manual     = MANUAL_NONE;
+
 int safe_space = 0;
 
 float aaaa_timer_start = 0.0f;
@@ -141,6 +157,8 @@ void NextAAAA()
 
 void UpdateAAAAKey()
 {
+    if (aaaa_flip_key)
+        hacks::shared::keybinds::Report("AA flip", aaaa_flip_key, hacks::shared::keybinds::Mode::Toggle, aaaa_stage != 0);
     if (aaaa_flip_key.isKeyDown())
     {
         if (!aaaa_key_pressed)
@@ -231,10 +249,11 @@ void SendNetMessage(INetMessage &msg)
     if (!enable)
         return;
 
-    if (!((KeyValues *) (((unsigned *) &msg)[4])))
+    KeyValues *kv = ((KeyValues **) &msg)[4];
+    if (!kv)
         return;
 
-    auto name = ((KeyValues *) (((unsigned *) &msg)[4]))->GetName();
+    auto name = kv->GetName();
 
     if (CE_BAD(LOCAL_E))
         return;
@@ -424,26 +443,39 @@ static bool applyFreestand(float &yaw)
     return true;
 }
 
-static bool applyManualYaw(float view_yaw, float &yaw)
+static bool applyManualYaw(float view_yaw, float &yaw, int &dir)
 {
+    dir = MANUAL_NONE;
+    if (manual_left)
+        hacks::shared::keybinds::Report("Manual AA left", manual_left, hacks::shared::keybinds::Mode::Hold, manual_left.isKeyDown());
+    if (manual_right)
+        hacks::shared::keybinds::Report("Manual AA right", manual_right, hacks::shared::keybinds::Mode::Hold, manual_right.isKeyDown());
+    if (manual_back)
+        hacks::shared::keybinds::Report("Manual AA back", manual_back, hacks::shared::keybinds::Mode::Hold, manual_back.isKeyDown());
+    if (manual_forward)
+        hacks::shared::keybinds::Report("Manual AA forward", manual_forward, hacks::shared::keybinds::Mode::Hold, manual_forward.isKeyDown());
     if (manual_left && manual_left.isKeyDown())
     {
         yaw = view_yaw + 90.0f;
+        dir = MANUAL_LEFT;
         return true;
     }
     if (manual_right && manual_right.isKeyDown())
     {
         yaw = view_yaw - 90.0f;
+        dir = MANUAL_RIGHT;
         return true;
     }
     if (manual_back && manual_back.isKeyDown())
     {
         yaw = view_yaw + 180.0f;
+        dir = MANUAL_BACK;
         return true;
     }
     if (manual_forward && manual_forward.isKeyDown())
     {
         yaw = view_yaw;
+        dir = MANUAL_FORWARD;
         return true;
     }
     return false;
@@ -571,7 +603,8 @@ void ProcessUserCmd(CUserCmd *cmd)
         ticksUntilSwap = 0;
     }
 
-    if (!applyManualYaw(view, y))
+    int manual = MANUAL_NONE;
+    if (!applyManualYaw(view, y, manual))
         applyYawMode(yaw_mode ? int(yaw_real) : int(yaw_fake), yaw_mode, y, clamp, swap);
 
     if (yaw_offset)
@@ -658,7 +691,12 @@ void ProcessUserCmd(CUserCmd *cmd)
     if (g_pLocalPlayer->isFakeAngleCM)
         used_fake_yaw = y;
     else
-        used_yaw = y;
+    {
+        used_yaw      = y;
+        last_view_yaw = view;
+        last_manual   = manual;
+    }
+    last_applied                     = std::chrono::steady_clock::now();
     g_pLocalPlayer->bUseSilentAngles = true;
 }
 
@@ -667,41 +705,177 @@ static settings::Boolean draw_fakes_lines{ "antiaim.draw-fakes.lines", "1" };
 static settings::Float draw_fakes_distance{ "antiaim.draw-fakes.distance", "64" };
 static settings::Rgba draw_fakes_real_color{ "antiaim.draw-fakes.real-color", "33ff33ff" };
 static settings::Rgba draw_fakes_fake_color{ "antiaim.draw-fakes.fake-color", "ff3333ff" };
+static settings::Boolean indicator_labels{ "antiaim.indicator.labels", "false" };
+static settings::Boolean indicator_thirdperson_only{ "antiaim.indicator.thirdperson-only", "true" };
 
-// Where the real and fake yaws point: REAL/FAKE markers on the ground around our feet, like a compass.
-// Only reads the yaws the last commands used. Pitch is left out, so a -89 fake pitch can't drag its
-// marker into the floor.
-static void DrawFakes()
+constexpr auto APPLIED_GRACE        = std::chrono::milliseconds(250);
+constexpr rgba_t label_neutral      = colors::FromRGBA8(0xe8, 0xea, 0xec, 255);
+constexpr rgba_t label_manual       = colors::FromRGBA8(0xff, 0xc8, 0x3c, 255);
+constexpr rgba_t label_paused       = colors::FromRGBA8(0x9a, 0x9c, 0x9e, 255);
+constexpr rgba_t label_antiresolver = colors::FromRGBA8(0x6c, 0xb4, 0xff, 255);
+
+static const char *yawModeName(int mode)
 {
-    if (!enable || !draw_fakes || CE_BAD(LOCAL_E) || !LOCAL_E->m_bAlivePlayer())
-        return;
+    static const char *names[] = { "Off", "Custom", "Custom offset", "Left", "Right", "Back", "Spin", "Edge", "Sideways", "Heck", "Omega", "Random", "Random clamped", "At target", "Jitter", "Freestand", "Distort" };
+    return mode >= 0 && mode < int(std::size(names)) ? names[mode] : "?";
+}
 
-    const Vector origin = g_pLocalPlayer->v_Origin;
-    Vector origin_screen;
-    const bool origin_on_screen = draw::WorldToScreen(origin, origin_screen);
-    const float distance        = std::clamp(*draw_fakes_distance, 8.0f, 512.0f);
+static const char *realPitchName(int mode)
+{
+    static const char *names[] = { "Off", "Custom", "Up", "Down", "Jitter", "Random", "Flip", "Heck", "Half-up", "Zero" };
+    return mode >= 0 && mode < int(std::size(names)) ? names[mode] : "?";
+}
 
-    auto marker = [&](float yaw, const rgba_t &color, const std::string &label)
+static const char *fakePitchName(int mode)
+{
+    static const char *names[] = { "Off", "Up", "Down", "Inverse", "Fake up", "Fake down", "Fake zero", "Fake jitter" };
+    return mode >= 0 && mode < int(std::size(names)) ? names[mode] : "?";
+}
+
+static const char *manualName(int dir)
+{
+    switch (dir)
     {
-        Vector forward;
-        AngleVectors2({ 0.0f, yaw, 0.0f }, &forward);
-        Vector end_screen;
-        if (!draw::WorldToScreen(origin + forward * distance, end_screen))
-            return;
-        if (draw_fakes_lines && origin_on_screen)
-            draw::Line(origin_screen.x, origin_screen.y, end_screen.x - origin_screen.x, end_screen.y - origin_screen.y, color, 1.5f);
-        float width = 0.0f, height = 0.0f;
-        fonts::esp->stringSize(label, &width, &height);
-        const int x = int(end_screen.x - width / 2.0f), y = int(end_screen.y - height / 2.0f);
-        draw::String(x + 1, y + 1, rgba_t(0.0f, 0.0f, 0.0f, 0.7f), label.c_str(), *fonts::esp);
-        draw::String(x, y, color, label.c_str(), *fonts::esp);
-    };
+    case MANUAL_LEFT:
+        return "LEFT";
+    case MANUAL_RIGHT:
+        return "RIGHT";
+    case MANUAL_BACK:
+        return "BACK";
+    case MANUAL_FORWARD:
+        return "FORWARD";
+    default:
+        return "";
+    }
+}
 
-    // Fake first, so the real marker wins when the two yaws are close: that's when knowing where the
-    // real one sits matters most
-    if (yaw_fake)
-        marker(used_fake_yaw, *draw_fakes_fake_color, "FAKE");
-    marker(used_yaw, *draw_fakes_real_color, "REAL");
+static std::string relativeYaw(float yaw)
+{
+    const int delta = int(std::lround(AngleNormalizeTF(yaw - last_view_yaw)));
+    return (delta > 0 ? "+" : "") + std::to_string(delta);
+}
+
+struct IndicatorState
+{
+    bool markers = false;
+    bool lines   = false;
+    bool has_fake = false;
+    Vector origin{};
+    Vector head{};
+    float distance = 64.0f;
+    float real_yaw = 0.0f;
+    float fake_yaw = 0.0f;
+    rgba_t real_color{};
+    rgba_t fake_color{};
+    std::vector<std::pair<std::string, rgba_t>> labels;
+};
+
+static std::mutex indicator_mutex;
+static IndicatorState indicator_state;
+static Timer indicator_stamp{};
+
+static void BuildIndicator()
+{
+    IndicatorState next;
+    const bool want = enable && (draw_fakes || indicator_labels);
+    if (want && CE_GOOD(LOCAL_E) && LOCAL_E->m_bAlivePlayer() && (!indicator_thirdperson_only || g_IInput->CAM_IsThirdPerson()) && (pitch_fake || pitch_real || yaw_fake || yaw_real))
+    {
+        next.origin     = re::C_BaseEntity::GetAbsOrigin(RAW_ENT(LOCAL_E));
+        next.head       = next.origin + Vector(0.0f, 0.0f, g_pLocalPlayer->v_ViewOffset.z + 22.0f);
+        next.distance   = std::clamp(*draw_fakes_distance, 8.0f, 512.0f);
+        next.real_yaw   = AngleNormalizeTF(used_yaw);
+        next.fake_yaw   = AngleNormalizeTF(used_fake_yaw);
+        next.has_fake   = bool(yaw_fake);
+        next.real_color = *draw_fakes_real_color;
+        next.fake_color = *draw_fakes_fake_color;
+        next.markers    = *draw_fakes;
+        next.lines      = *draw_fakes_lines;
+
+        const bool applied = std::chrono::steady_clock::now() - last_applied < APPLIED_GRACE;
+        if (indicator_labels)
+        {
+            if (!applied)
+                next.labels.emplace_back("AA PAUSED", label_paused);
+            else if (last_manual != MANUAL_NONE)
+                next.labels.emplace_back(std::string("MANUAL ") + manualName(last_manual), label_manual);
+            if (yaw_real || last_manual != MANUAL_NONE)
+                next.labels.emplace_back(std::string("REAL ") + (last_manual != MANUAL_NONE ? "Manual" : yawModeName(*yaw_real)) + " " + relativeYaw(used_yaw), applied ? next.real_color : label_paused);
+            if (yaw_fake)
+                next.labels.emplace_back(std::string("FAKE ") + yawModeName(*yaw_fake) + " " + relativeYaw(used_fake_yaw), applied ? next.fake_color : label_paused);
+            if (aaaa_enable)
+                next.labels.emplace_back(std::string("ANTI-RESOLVER ") + (aaaa_stage ? "flipped" : "normal"), applied ? label_antiresolver : label_paused);
+            else if (pitch_real || pitch_fake)
+            {
+                std::string pitch = "PITCH ";
+                if (pitch_real)
+                    pitch += realPitchName(*pitch_real);
+                if (pitch_real && pitch_fake)
+                    pitch += " / ";
+                if (pitch_fake)
+                    pitch += fakePitchName(*pitch_fake);
+                next.labels.emplace_back(pitch, applied ? label_neutral : label_paused);
+            }
+        }
+        if (!applied)
+            next.markers = false;
+    }
+    std::lock_guard<std::mutex> lock(indicator_mutex);
+    indicator_state = std::move(next);
+    indicator_stamp.update();
+}
+
+static void shadowedString(int x, int y, const rgba_t &color, const std::string &text)
+{
+    draw::String(x + 1, y + 1, rgba_t(0.0f, 0.0f, 0.0f, 0.7f), text.c_str(), *fonts::esp);
+    draw::String(x, y, color, text.c_str(), *fonts::esp);
+}
+
+static void DrawIndicator()
+{
+    if (!fonts::esp)
+        return;
+    std::lock_guard<std::mutex> lock(indicator_mutex);
+    if (indicator_stamp.check(500))
+        return;
+    const IndicatorState &st = indicator_state;
+
+    if (st.markers)
+    {
+        Vector origin_screen;
+        const bool origin_on_screen = draw::WorldToScreen(st.origin, origin_screen);
+        auto marker = [&](float yaw, const rgba_t &color, const char *label)
+        {
+            Vector forward;
+            AngleVectors2({ 0.0f, yaw, 0.0f }, &forward);
+            Vector end_screen;
+            if (!draw::WorldToScreen(st.origin + forward * st.distance, end_screen))
+                return;
+            if (st.lines && origin_on_screen)
+                draw::Line(origin_screen.x, origin_screen.y, end_screen.x - origin_screen.x, end_screen.y - origin_screen.y, color, 1.5f);
+            float width = 0.0f, height = 0.0f;
+            fonts::esp->stringSize(label, &width, &height);
+            shadowedString(int(end_screen.x - width / 2.0f), int(end_screen.y - height / 2.0f), color, label);
+        };
+        if (st.has_fake)
+            marker(st.fake_yaw, st.fake_color, "FAKE");
+        marker(st.real_yaw, st.real_color, "REAL");
+    }
+
+    if (!st.labels.empty())
+    {
+        Vector head_screen;
+        if (!draw::WorldToScreen(st.head, head_screen))
+            return;
+        const float line_height = float(fonts::esp->size + 2);
+        float y                 = head_screen.y - line_height * float(st.labels.size());
+        for (const auto &[text, color] : st.labels)
+        {
+            float width = 0.0f, height = 0.0f;
+            fonts::esp->stringSize(text, &width, &height);
+            shadowedString(int(head_screen.x - width / 2.0f), int(y), color, text);
+            y += line_height;
+        }
+    }
 }
 #endif
 
@@ -715,7 +889,8 @@ static InitRoutine fakelag_check(
     {
         yaw_fake.installChangeCallback([](settings::VariableBase<int> &, int after) { force_fakelag = after > 0; });
 #if ENABLE_VISUALS
-        EC::Register(EC::Draw, DrawFakes, "aa_draw_fakes");
+        EC::Register(EC::Paint, BuildIndicator, "aa_indicator_state");
+        EC::Register(EC::Draw, DrawIndicator, "aa_indicator_draw");
 #endif
     });
 } // namespace hacks::shared::antiaim

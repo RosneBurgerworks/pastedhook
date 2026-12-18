@@ -31,7 +31,7 @@ constexpr const char* tfplayer_update_client_side_animation =
 constexpr const char* cl_move =
   "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 81 EC 98 00 00 00 83 3D ? ? ? ? 01 F3 0F 11 85 68 FF FF FF";
 constexpr const char* attribute_hook_value_float =
-  "55 48 89 E5 41 57 49 89 FF 41 56 41 55 41 54 53 48 89 F3 48 83 EC 58";
+  "55 48 89 E5 41 57 49 89 FF 41 56 41 55 41 54 53 48 89 F3 48 83 EC 58 4C 8B 25 ? ? ? ? F3 0F 11 45 ?";
 constexpr const char* intro_menu_on_tick =
   "55 48 89 E5 41 54 53 48 89 FB 48 8B BF 68 03 00 00";
 constexpr const char* class_menu_show_panel =
@@ -57,7 +57,7 @@ constexpr const char* item_schema_lookup_map =
 constexpr const char* item_definition_lookup =
   "55 48 89 E5 41 54 53 8B 87 4C 01 00 00 48 89 FB";
 constexpr const char* attribute_definition_by_name =
-  "48 85 F6 74 ? 55 48 89 E5 53 48 89 FB 48 8D BF A8 02 00 00 48 83 EC 18 48 89 75 E0 48 8D 75 E0 E8 ? ? ? ? 3B 83 B8 02 00 00";
+  "48 85 F6 74 ? 55 48 89 E5 53 48 89 FB 48 8D BF D8 02 00 00 48 83 EC 18 48 89 75 E0 48 8D 75 E0 E8 ? ? ? ? 3B 83 E8 02 00 00";
 constexpr const char* attribute_list_set_runtime_value =
   "55 48 89 E5 41 56 49 89 F6 41 55 66 41 0F 7E C5 41 54 49 89 FC 53 48 83 EC 20 48 63 57 18 85 D2 7E ? 48 8B 5F 08 48 8D 14 52 0F B7 46 08";
 constexpr const char* inventory_find_item_by_id =
@@ -93,7 +93,7 @@ constexpr const char* base_animating_bone_handle =
 constexpr const char* ik_context_clear_targets =
   "8B 87 ? ? ? ? 85 C0 7E ? 48 8D 97 ? ? ? ? 31 C0";
 constexpr const char* base_animating_add_eflags =
-  "09 B7 ? ? ? ? C3";
+  "09 B7 ? ? 00 00 C3";
 constexpr const char* base_animating_ik =
   "4C 8B A7 ? ? ? ? 4D 85 E4 0F 84 ? ? ? ? 41 8B B4 24 ? ? 00 00 41 C7 84 24 ? ? 00 00 00 00 00 00";
 constexpr const char* base_animating_studio_hdr =

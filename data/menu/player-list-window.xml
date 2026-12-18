@@ -7,6 +7,7 @@
         <Column width="60"/>
         <Column width="70"/>
         <Column width="40"/>
+        <Column width="55"/>
         <Column width="60"/>
         <TRow id="header">
             <TData height="15" width="fill"><Text height="fill" width="fill" padding="0 0 0 4">UID</Text></TData>
@@ -16,6 +17,7 @@
             <TData height="15" width="fill"><Text height="fill" width="fill" padding="0 0 0 4">Status</Text></TData>
             <TData height="15" width="fill"><Text height="fill" width="fill" padding="0 0 0 4">State</Text></TData>
             <TData height="15" width="fill"><Text height="fill" width="fill" padding="0 0 0 4">Color</Text></TData>
+            <TData height="15" width="fill"><Text height="fill" width="fill" padding="0 0 0 4">History</Text></TData>
             <TData height="15" width="fill"><Text height="fill" width="fill" padding="0 0 0 4">Kick</Text></TData>
         </TRow>
     </Table>

@@ -28,6 +28,7 @@ class PlayerListController : public IMessageHandler
 public:
     typedef std::function<void(int)> kick_callback_type;
     typedef std::function<void(uintptr_t)> open_steam_callback_type;
+    typedef std::function<void(unsigned)> open_history_callback_type;
     typedef std::function<void(unsigned /*steamid*/, int /*userid*/)> change_state_callback_type;
 
     explicit PlayerListController(Table &table);
@@ -58,6 +59,8 @@ public:
 
     void setOpenSteamCallback(open_steam_callback_type callback);
 
+    void setOpenHistoryCallback(open_history_callback_type callback);
+
     void setChangeStateCallback(change_state_callback_type callback);
 
     void updateRow(TRow *row);
@@ -70,6 +73,7 @@ public:
 
     kick_callback_type cb_kick;
     open_steam_callback_type cb_open_steam;
+    open_history_callback_type cb_open_history;
     change_state_callback_type cb_change_state;
 };
 } // namespace zerokernel::special

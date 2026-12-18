@@ -11,8 +11,10 @@
 #include <menu/menu/special/SkinChangerController.hpp>
 #include <hack.hpp>
 #include <common.hpp>
+#include <settings/String.hpp>
 
 settings::Button open_gui_button{ "visual.open-gui-button", "Insert" };
+static settings::String history_url{ "playerlist.history-url", "https://steamhistory.net/id/{steamid64}" };
 
 static bool init_done{ false };
 static bool listener_added{ false };
@@ -51,6 +53,19 @@ static void initPlayerlist()
                 CSteamID id{};
                 id.Set(steam, EUniverse::k_EUniversePublic, EAccountType::k_EAccountTypeIndividual);
                 g_ISteamFriends->ActivateGameOverlayToUser("steamid", id);
+            });
+        controller->setOpenHistoryCallback(
+            [](unsigned steam)
+            {
+                CSteamID id{};
+                id.Set(steam, EUniverse::k_EUniversePublic, EAccountType::k_EAccountTypeIndividual);
+                std::string url        = *history_url;
+                const std::string id64 = std::to_string(id.ConvertToUint64());
+                for (std::size_t at; (at = url.find("{steamid64}")) != std::string::npos;)
+                    url.replace(at, 11, id64);
+                for (std::size_t at; (at = url.find("{accountid}")) != std::string::npos;)
+                    url.replace(at, 11, std::to_string(steam));
+                g_ISteamFriends->ActivateGameOverlayToWebPage(url.c_str());
             });
         controller->setChangeStateCallback(
             [](unsigned steam, int userid)

@@ -36,6 +36,11 @@ void zerokernel::special::PlayerListController::setOpenSteamCallback(zerokernel:
     cb_open_steam = std::move(callback);
 }
 
+void zerokernel::special::PlayerListController::setOpenHistoryCallback(zerokernel::special::PlayerListController::open_history_callback_type callback)
+{
+    cb_open_history = std::move(callback);
+}
+
 void zerokernel::special::PlayerListController::setChangeStateCallback(zerokernel::special::PlayerListController::change_state_callback_type callback)
 {
     cb_change_state = std::move(callback);
@@ -61,6 +66,14 @@ void zerokernel::special::PlayerListController::handleMessage(zerokernel::Messag
             if (cb_open_steam)
                 cb_open_steam(id);
         }
+    }
+    if (action == "open_history")
+    {
+        auto steamId = (std::string) msg.sender->kv["steam_id"];
+        errno        = 0;
+        auto id      = std::strtoul(steamId.c_str(), nullptr, 10);
+        if (!errno && id && cb_open_history)
+            cb_open_history(static_cast<unsigned>(id));
     }
     if (action == "kick")
     {
@@ -193,6 +206,7 @@ void zerokernel::special::PlayerListController::addPlayer(int id, zerokernel::sp
         auto steam               = dynamic_cast<Text *>(trow->getElementById("steam"));
         auto username            = dynamic_cast<Text *>(trow->getElementById("username"));
         auto kick                = dynamic_cast<Text *>(trow->getElementById("kick"));
+        auto history             = dynamic_cast<Text *>(trow->getElementById("history"));
         auto state               = dynamic_cast<Text *>(trow->getElementById("state"));
         if (uid)
             uid->set(std::to_string(id));
@@ -205,6 +219,13 @@ void zerokernel::special::PlayerListController::addPlayer(int id, zerokernel::sp
         }
         if (username && username->font)
             username->set(ShrinkString(data.name, username->bb.getParentBox().getContentBox().width, *username->font));
+        if (history)
+        {
+            history->kv["steam_id"] = std::to_string(data.steam);
+            history->kv["action"]   = "open_history";
+            history->addMessageHandler(*this);
+            history->set(data.steam ? "Check" : "N/A");
+        }
         if (kick)
         {
             kick->kv["user_id"] = id;

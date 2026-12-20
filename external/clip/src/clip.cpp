@@ -1,5 +1,5 @@
 // Clip Library
-// Copyright (c) 2015-2018 David Capello
+// Copyright (c) 2015-2024 David Capello
 //
 // This file is released under the terms of the MIT license.
 // Read LICENSE.txt for more information.
@@ -7,18 +7,15 @@
 #include "clip.h"
 #include "clip_lock_impl.h"
 
-#include <vector>
 #include <stdexcept>
+#include <vector>
 
 namespace clip {
 
 namespace {
 
 void default_error_handler(ErrorCode code) {
-  static const char* err[] = {
-    "Cannot lock clipboard",
-    "Image format is not supported"
-  };
+  static const char* err[] = { "Cannot lock clipboard", "Image format is not supported" };
   throw std::runtime_error(err[static_cast<int>(code)]);
 }
 
@@ -26,8 +23,7 @@ void default_error_handler(ErrorCode code) {
 
 error_handler g_error_handler = default_error_handler;
 
-lock::lock(void* native_window_handle)
-  : p(new impl(native_window_handle)) {
+lock::lock(void* native_window_handle) : p(new impl(native_window_handle)) {
 }
 
 lock::~lock() = default;
@@ -56,6 +52,8 @@ size_t lock::get_data_length(format f) const {
   return p->get_data_length(f);
 }
 
+#if CLIP_ENABLE_IMAGE
+
 bool lock::set_image(const image& img) {
   return p->set_image(img);
 }
@@ -68,9 +66,29 @@ bool lock::get_image_spec(image_spec& spec) const {
   return p->get_image_spec(spec);
 }
 
-format empty_format() { return 0; }
-format text_format()  { return 1; }
-format image_format() { return 2; }
+#endif // CLIP_ENABLE_IMAGE
+
+#if CLIP_ENABLE_LIST_FORMATS
+
+std::vector<format_info> lock::list_formats() const {
+  return p->list_formats();
+}
+
+#endif // CLIP_ENABLE_LIST_FORMATS
+
+format empty_format() {
+  return 0;
+}
+
+format text_format() {
+  return 1;
+}
+
+#if CLIP_ENABLE_IMAGE
+format image_format() {
+  return 2;
+}
+#endif
 
 bool has(format f) {
   lock l;
@@ -120,6 +138,8 @@ bool get_text(std::string& value) {
   }
 }
 
+#if CLIP_ENABLE_IMAGE
+
 bool set_image(const image& img) {
   lock l;
   if (l.locked()) {
@@ -154,6 +174,8 @@ bool get_image_spec(image_spec& spec) {
   return l.get_image_spec(spec);
 }
 
+#endif // CLIP_ENABLE_IMAGE
+
 void set_error_handler(error_handler handler) {
   g_error_handler = handler;
 }
@@ -163,12 +185,26 @@ error_handler get_error_handler() {
 }
 
 #ifdef HAVE_XCB_XLIB_H
+
 static int g_x11_timeout = 1000;
-void set_x11_wait_timeout(int msecs) { g_x11_timeout = msecs; }
-int get_x11_wait_timeout() { return g_x11_timeout; }
+
+void set_x11_wait_timeout(int msecs) {
+  g_x11_timeout = msecs;
+}
+
+int get_x11_wait_timeout() {
+  return g_x11_timeout;
+}
+
 #else
-void set_x11_wait_timeout(int) { }
-int get_x11_wait_timeout() { return 1000; }
+
+void set_x11_wait_timeout(int) {
+}
+
+int get_x11_wait_timeout() {
+  return 1000;
+}
+
 #endif
 
 } // namespace clip

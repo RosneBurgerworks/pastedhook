@@ -1,5 +1,5 @@
 // Clip Library
-// Copyright (c) 2015-2018 David Capello
+// Copyright (c) 2015-2026 David Capello
 //
 // This file is released under the terms of the MIT license.
 // Read LICENSE.txt for more information.
@@ -11,167 +11,198 @@
 #include <cassert>
 #include <memory>
 #include <string>
+#include <vector>
+
+#include "clip_base.h"
 
 namespace clip {
 
-  // ======================================================================
-  // Low-level API to lock the clipboard/pasteboard and modify it
-  // ======================================================================
+// ======================================================================
+// Low-level API to lock the clipboard/pasteboard and modify it
+// ======================================================================
 
-  // Clipboard format identifier.
-  typedef size_t format;
+// Clipboard format identifier.
+typedef size_t format;
 
-  class image;
-  struct image_spec;
+#if CLIP_ENABLE_IMAGE
+class image;
+struct image_spec;
+#endif // CLIP_ENABLE_IMAGE
 
-  class lock {
-  public:
-    // You can give your current HWND as the "native_window_handle."
-    // Windows clipboard functions use this handle to open/close
-    // (lock/unlock) the clipboard. From the MSDN documentation we
-    // need this handler so SetClipboardData() doesn't fail after a
-    // EmptyClipboard() call. Anyway it looks to work just fine if we
-    // call OpenClipboard() with a null HWND.
-    lock(void* native_window_handle = nullptr);
-    ~lock();
+#if CLIP_ENABLE_LIST_FORMATS
+struct CLIP_EXTERN format_info {
+  format id = 0;
+  std::string name;
+  format_info(const format id, const std::string& name) : id(id), name(name) {}
+};
+#endif // CLIP_ENABLE_LIST_FORMATS
 
-    // Returns true if we've locked the clipboard successfully in
-    // lock() constructor.
-    bool locked() const;
+class CLIP_EXTERN lock {
+public:
+  // You can give your current HWND as the "native_window_handle."
+  // Windows clipboard functions use this handle to open/close
+  // (lock/unlock) the clipboard. From the MSDN documentation we
+  // need this handler so SetClipboardData() doesn't fail after a
+  // EmptyClipboard() call. Anyway it looks to work just fine if we
+  // call OpenClipboard() with a null HWND.
+  lock(void* native_window_handle = nullptr);
+  ~lock();
 
-    // Clears the clipboard content. If you don't clear the content,
-    // previous clipboard content (in unknown formats) could persist
-    // after the unlock.
-    bool clear();
+  // Returns true if we've locked the clipboard successfully in
+  // lock() constructor.
+  bool locked() const;
 
-    // Returns true if the clipboard can be converted to the given
-    // format.
-    bool is_convertible(format f) const;
-    bool set_data(format f, const char* buf, size_t len);
-    bool get_data(format f, char* buf, size_t len) const;
-    size_t get_data_length(format f) const;
-
-    // For images
-    bool set_image(const image& image);
-    bool get_image(image& image) const;
-    bool get_image_spec(image_spec& spec) const;
-
-  private:
-    class impl;
-    std::unique_ptr<impl> p;
-  };
-
-  format register_format(const std::string& name);
-
-  // This format is when the clipboard has no content.
-  format empty_format();
-
-  // When the clipboard has UTF8 text.
-  format text_format();
-
-  // When the clipboard has an image.
-  format image_format();
-
-  // Returns true if the clipboard has content of the given type.
-  bool has(format f);
-
-  // Clears the clipboard content.
+  // Clears the clipboard content. If you don't clear the content,
+  // previous clipboard content (in unknown formats) could persist
+  // after the unlock.
   bool clear();
 
-  // ======================================================================
-  // Error handling
-  // ======================================================================
+  // Returns true if the clipboard can be converted to the given
+  // format.
+  bool is_convertible(format f) const;
+  bool set_data(format f, const char* buf, size_t len);
+  bool get_data(format f, char* buf, size_t len) const;
+  size_t get_data_length(format f) const;
 
-  enum class ErrorCode {
-    CannotLock,
-    ImageNotSupported,
-  };
+#if CLIP_ENABLE_IMAGE
+  // For images
+  bool set_image(const image& image);
+  bool get_image(image& image) const;
+  bool get_image_spec(image_spec& spec) const;
+#endif // CLIP_ENABLE_IMAGE
 
-  typedef void (*error_handler)(ErrorCode code);
+#if CLIP_ENABLE_LIST_FORMATS
+  // Returns the list of available formats (by name) in the
+  // clipboard.
+  std::vector<format_info> list_formats() const;
+#endif // CLIP_ENABLE_LIST_FORMATS
 
-  void set_error_handler(error_handler f);
-  error_handler get_error_handler();
+private:
+  class impl;
+  std::unique_ptr<impl> p;
+};
 
-  // ======================================================================
-  // Text
-  // ======================================================================
+CLIP_EXTERN format register_format(const std::string& name);
 
-  // High-level API to put/get UTF8 text in/from the clipboard. These
-  // functions returns false in case of error.
-  bool set_text(const std::string& value);
-  bool get_text(std::string& value);
+// This format is when the clipboard has no content.
+CLIP_EXTERN format empty_format();
 
-  // ======================================================================
-  // Image
-  // ======================================================================
+// When the clipboard has UTF8 text.
+CLIP_EXTERN format text_format();
 
-  struct image_spec {
-    unsigned long width = 0;
-    unsigned long height = 0;
-    unsigned long bits_per_pixel = 0;
-    unsigned long bytes_per_row = 0;
-    unsigned long red_mask = 0;
-    unsigned long green_mask = 0;
-    unsigned long blue_mask = 0;
-    unsigned long alpha_mask = 0;
-    unsigned long red_shift = 0;
-    unsigned long green_shift = 0;
-    unsigned long blue_shift = 0;
-    unsigned long alpha_shift = 0;
-  };
+#if CLIP_ENABLE_IMAGE
+// When the clipboard has an image.
+CLIP_EXTERN format image_format();
+#endif
 
-  // The image data must contain straight RGB values
-  // (non-premultiplied by alpha). The image retrieved from the
-  // clipboard will be non-premultiplied too. Basically you will be
-  // always dealing with straight alpha images.
-  //
-  // Details: Windows expects premultiplied images on its clipboard
-  // content, so the library code make the proper conversion
-  // automatically. macOS handles straight alpha directly, so there is
-  // no conversion at all. Linux/X11 images are transferred in
-  // image/png format which are specified in straight alpha.
-  class image {
-  public:
-    image();
-    image(const image_spec& spec);
-    image(const void* data, const image_spec& spec);
-    image(const image& image);
-    image(image&& image);
-    ~image();
+// Returns true if the clipboard has content of the given type.
+CLIP_EXTERN bool has(format f);
 
-    image& operator=(const image& image);
-    image& operator=(image&& image);
+// Clears the clipboard content.
+CLIP_EXTERN bool clear();
 
-    char* data() const { return m_data; }
-    const image_spec& spec() const { return m_spec; }
+// ======================================================================
+// Error handling
+// ======================================================================
 
-    bool is_valid() const { return m_data != nullptr; }
-    void reset();
+enum class ErrorCode {
+  CannotLock,
+#if CLIP_ENABLE_IMAGE
+  ImageNotSupported,
+#endif
+};
 
-  private:
-    void copy_image(const image& image);
-    void move_image(image&& image);
+typedef void (*error_handler)(ErrorCode code);
 
-    bool m_own_data;
-    char* m_data;
-    image_spec m_spec;
-  };
+CLIP_EXTERN void set_error_handler(error_handler f);
+CLIP_EXTERN error_handler get_error_handler();
 
-  // High-level API to set/get an image in/from the clipboard. These
-  // functions returns false in case of error.
-  bool set_image(const image& img);
-  bool get_image(image& img);
-  bool get_image_spec(image_spec& spec);
+// ======================================================================
+// Text
+// ======================================================================
 
-  // ======================================================================
-  // Platform-specific
-  // ======================================================================
+// High-level API to put/get UTF8 text in/from the clipboard. These
+// functions returns false in case of error.
+CLIP_EXTERN bool set_text(const std::string& value);
+CLIP_EXTERN bool get_text(std::string& value);
 
-  // Only for X11: Sets the time (in milliseconds) that we must wait
-  // for the selection/clipboard owner to receive the content. This
-  // value is 1000 (one second) by default.
-  void set_x11_wait_timeout(int msecs);
-  int get_x11_wait_timeout();
+// ======================================================================
+// Image
+// ======================================================================
+
+#if CLIP_ENABLE_IMAGE
+
+struct CLIP_EXTERN image_spec {
+  unsigned long width = 0;
+  unsigned long height = 0;
+  unsigned long bits_per_pixel = 0;
+  unsigned long bytes_per_row = 0;
+  unsigned long red_mask = 0;
+  unsigned long green_mask = 0;
+  unsigned long blue_mask = 0;
+  unsigned long alpha_mask = 0;
+  unsigned long red_shift = 0;
+  unsigned long green_shift = 0;
+  unsigned long blue_shift = 0;
+  unsigned long alpha_shift = 0;
+
+  unsigned long required_data_size() const;
+};
+
+// The image data must contain straight RGB values
+// (non-premultiplied by alpha). The image retrieved from the
+// clipboard will be non-premultiplied too. Basically you will be
+// always dealing with straight alpha images.
+//
+// Details: Windows expects premultiplied images on its clipboard
+// content, so the library code make the proper conversion
+// automatically. macOS handles straight alpha directly, so there is
+// no conversion at all. Linux/X11 images are transferred in
+// image/png format which are specified in straight alpha.
+class CLIP_EXTERN image {
+public:
+  image();
+  image(const image_spec& spec);
+  image(const void* data, const image_spec& spec);
+  image(const image& image);
+  image(image&& image);
+  ~image();
+
+  image& operator=(const image& image);
+  image& operator=(image&& image);
+
+  char* data() const { return m_data; }
+  const image_spec& spec() const { return m_spec; }
+
+  bool is_valid() const { return m_data != nullptr; }
+  void reset();
+
+private:
+  void copy_image(const image& image);
+  void move_image(image&& image);
+
+  bool m_own_data;
+  char* m_data;
+  image_spec m_spec;
+};
+
+// High-level API to set/get an image in/from the clipboard. These
+// functions returns false in case of error.
+CLIP_EXTERN bool set_image(const image& img);
+CLIP_EXTERN bool get_image(image& img);
+CLIP_EXTERN bool get_image_spec(image_spec& spec);
+
+#endif // CLIP_ENABLE_IMAGE
+
+// ======================================================================
+// Platform-specific
+// ======================================================================
+
+// Only for X11: Sets the time (in milliseconds) that we must wait
+// for the selection/clipboard owner to receive the content. This
+// value is 1000 (one second) by default.
+CLIP_EXTERN void set_x11_wait_timeout(int msecs);
+CLIP_EXTERN int get_x11_wait_timeout();
 
 } // namespace clip
 

@@ -5,7 +5,7 @@
  *   Auxiliary functions and data structures related to PostScript fonts
  *   (specification).
  *
- * Copyright (C) 1996-2024 by
+ * Copyright (C) 1996-2026 by
  * David Turner, Robert Wilhelm, and Werner Lemberg.
  *
  * This file is part of the FreeType project, and may only be used,
@@ -676,6 +676,9 @@ FT_BEGIN_HEADER
 
     CFF_Decoder_Get_Glyph_Callback   get_glyph_callback;
     CFF_Decoder_Free_Glyph_Callback  free_glyph_callback;
+
+    FT_Fixed  unhinted_scale;  /* the scale an unhinted CFF glyph was */
+                               /* rendered at, or 0 for 1/64          */
 
     /* Type 1 stuff */
     FT_Service_PsCMaps  psnames;      /* for seac */

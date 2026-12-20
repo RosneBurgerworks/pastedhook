@@ -1,5 +1,5 @@
 // Clip Library
-// Copyright (c) 2018-2019 David Capello
+// Copyright (c) 2018-2022 David Capello
 //
 // This file is released under the terms of the MIT license.
 // Read LICENSE.txt for more information.
@@ -10,6 +10,7 @@
 #include <xcb/xcb.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <condition_variable>
 #include <cstdint>
@@ -22,7 +23,7 @@
 #include <thread>
 #include <vector>
 
-#ifdef HAVE_PNG_H
+#if CLIP_ENABLE_IMAGE && HAVE_PNG_H
   #include "clip_x11_png.h"
 #endif
 
@@ -49,18 +50,12 @@ enum CommonAtom {
 };
 
 const char* kCommonAtomNames[] = {
-  "ATOM",
-  "INCR",
-  "TARGETS",
-  "CLIPBOARD",
+  "ATOM",      "INCR",         "TARGETS",  "CLIPBOARD",
 #ifdef HAVE_PNG_H
   "image/png",
 #endif
 #ifdef CLIP_SUPPORT_SAVE_TARGETS
-  "ATOM_PAIR",
-  "SAVE_TARGETS",
-  "MULTIPLE",
-  "CLIPBOARD_MANAGER",
+  "ATOM_PAIR", "SAVE_TARGETS", "MULTIPLE", "CLIPBOARD_MANAGER",
 #endif
 };
 
@@ -96,48 +91,41 @@ public:
       XCB_EVENT_MASK_STRUCTURE_NOTIFY;
 
     m_window = xcb_generate_id(m_connection);
-    xcb_create_window(m_connection, 0,
+    xcb_create_window(m_connection,
+                      0,
                       m_window,
                       screen->root,
-                      0, 0, 1, 1, 0,
+                      0,
+                      0,
+                      1,
+                      1,
+                      0,
                       XCB_WINDOW_CLASS_INPUT_OUTPUT,
                       screen->root_visual,
                       XCB_CW_EVENT_MASK,
                       &event_mask);
 
-    m_thread = std::thread(
-      [this]{
-        process_x11_events();
-      });
+    m_thread = std::thread([this] { process_x11_events(); });
   }
 
   ~Manager() {
 #ifdef CLIP_SUPPORT_SAVE_TARGETS
-    if (!m_data.empty() &&
-        m_window &&
-        m_window == get_x11_selection_owner()) {
-      // Check if there is a CLIPBOARD_MANAGER running to save all
-      // targets before we exit.
-      xcb_window_t x11_clipboard_manager = 0;
-      xcb_get_selection_owner_cookie_t cookie =
-        xcb_get_selection_owner(m_connection,
-                                get_atom(CLIPBOARD_MANAGER));
-
-      xcb_get_selection_owner_reply_t* reply =
-        xcb_get_selection_owner_reply(m_connection, cookie, nullptr);
-      if (reply) {
-        x11_clipboard_manager = reply->owner;
-        free(reply);
-      }
-
+    if (!m_data.empty() && m_window && m_window == get_x11_selection_owner()) {
+      // If the CLIPBOARD_MANAGER atom is not 0, we assume that there
+      // is a clipboard manager available were we can leave our data.
+      xcb_atom_t x11_clipboard_manager = get_atom(CLIPBOARD_MANAGER);
       if (x11_clipboard_manager) {
-        // Start the SAVE_TARGETS mechanism so the X11
-        // CLIPBOARD_MANAGER will save our clipboard data
-        // from now on.
-        get_data_from_selection_owner(
-          { get_atom(SAVE_TARGETS) },
-          [this]() -> bool { return true; },
-          get_atom(CLIPBOARD_MANAGER));
+        // We have to lock the m_lock mutex that will be used to wait
+        // the m_cv condition in get_data_from_selection_owner().
+        if (try_lock()) {
+          // Start the SAVE_TARGETS mechanism so the X11
+          // CLIPBOARD_MANAGER will save our clipboard data
+          // from now on.
+          get_data_from_selection_owner(
+            { get_atom(SAVE_TARGETS) },
+            []() -> bool { return true; },
+            x11_clipboard_manager);
+        }
       }
     }
 #endif
@@ -158,7 +146,7 @@ public:
     bool res = m_lock.try_lock();
     if (!res) {
       // TODO make this configurable (the same for Windows retries)
-      for (int i=0; i<5 && !res; ++i) {
+      for (int i = 0; i < 5 && !res; ++i) {
         res = m_lock.try_lock();
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
       }
@@ -166,34 +154,39 @@ public:
     return res;
   }
 
-  void unlock() {
-    m_lock.unlock();
-  }
+  void unlock() { m_lock.unlock(); }
 
   // Clear our data
   void clear_data() {
     m_data.clear();
+#if CLIP_ENABLE_IMAGE
     m_image.reset();
+#endif
   }
 
   void clear() {
     clear_data();
+
+    // As we want to clear the clipboard content, we set us as the new
+    // clipboard owner (with an empty clipboard). If this fails, we'll
+    // try to send a XCB_SELECTION_CLEAR request to the real owner
+    // (but that can fail anyway because it's a request that the owner
+    // could ignore).
+    if (set_x11_selection_owner())
+      return;
 
     // Clear the clipboard data from the selection owner
     const xcb_window_t owner = get_x11_selection_owner();
     if (m_window != owner) {
       xcb_selection_clear_event_t event;
       event.response_type = XCB_SELECTION_CLEAR;
-      event.pad0          = 0;
-      event.sequence      = 0;
-      event.time          = XCB_CURRENT_TIME;
-      event.owner         = owner;
-      event.selection     = get_atom(CLIPBOARD);
+      event.pad0 = 0;
+      event.sequence = 0;
+      event.time = XCB_CURRENT_TIME;
+      event.owner = owner;
+      event.selection = get_atom(CLIPBOARD);
 
-      xcb_send_event(m_connection, false,
-                     owner,
-                     XCB_EVENT_MASK_NO_EVENT,
-                     (const char*)&event);
+      xcb_send_event(m_connection, false, owner, XCB_EVENT_MASK_NO_EVENT, (const char*)&event);
 
       xcb_flush(m_connection);
     }
@@ -213,27 +206,22 @@ public:
     }
     // Ask to the selection owner the available formats/atoms/targets.
     else if (owner) {
-      return
-        get_data_from_selection_owner(
-          { get_atom(TARGETS) },
-          [this, &atoms]() -> bool {
-            assert(m_reply_data);
-            if (!m_reply_data)
-              return false;
+      return get_data_from_selection_owner({ get_atom(TARGETS) }, [this, &atoms]() -> bool {
+        assert(m_reply_data);
+        if (!m_reply_data)
+          return false;
 
-            const xcb_atom_t* sel_atoms = (const xcb_atom_t*)&(*m_reply_data)[0];
-            int sel_natoms = m_reply_data->size() / sizeof(xcb_atom_t);
-            auto atoms_begin = atoms.begin();
-            auto atoms_end = atoms.end();
-            for (int i=0; i<sel_natoms; ++i) {
-              if (std::find(atoms_begin,
-                            atoms_end,
-                            sel_atoms[i]) != atoms_end) {
-                return true;
-              }
-            }
-            return false;
-          });
+        const xcb_atom_t* sel_atoms = (const xcb_atom_t*)&(*m_reply_data)[0];
+        int sel_natoms = m_reply_data->size() / sizeof(xcb_atom_t);
+        auto atoms_begin = atoms.begin();
+        auto atoms_end = atoms.end();
+        for (int i = 0; i < sel_natoms; ++i) {
+          if (std::find(atoms_begin, atoms_end, sel_atoms[i]) != atoms_end) {
+            return true;
+          }
+        }
+        return false;
+      });
     }
 
     return false;
@@ -248,9 +236,7 @@ public:
       return false;
 
     buffer_ptr shared_data_buf = std::make_shared<std::vector<uint8_t>>(len);
-    std::copy(buf,
-              buf+len,
-              shared_data_buf->begin());
+    std::copy(buf, buf + len, shared_data_buf->begin());
     for (xcb_atom_t atom : atoms)
       m_data[atom] = shared_data_buf;
 
@@ -265,9 +251,7 @@ public:
         auto it = m_data.find(atom);
         if (it != m_data.end()) {
           size_t n = std::min(len, it->second->size());
-          std::copy(it->second->begin(),
-                    it->second->begin()+n,
-                    buf);
+          std::copy(it->second->begin(), it->second->begin() + n, buf);
 
           if (f == text_format()) {
             // Add an extra null char
@@ -280,21 +264,17 @@ public:
       }
     }
     else if (owner) {
-      if (get_data_from_selection_owner(
-            atoms,
-            [this, buf, len, f]() -> bool {
-              size_t n = std::min(len, m_reply_data->size());
-              std::copy(m_reply_data->begin(),
-                        m_reply_data->begin()+n,
-                        buf);
+      if (get_data_from_selection_owner(atoms, [this, buf, len, f]() -> bool {
+            size_t n = std::min(len, m_reply_data->size());
+            std::copy(m_reply_data->begin(), m_reply_data->begin() + n, buf);
 
-              if (f == text_format()) {
-                if (n < len)
-                  buf[n] = 0; // Include a null character
-              }
+            if (f == text_format()) {
+              if (n < len)
+                buf[n] = 0; // Include a null character
+            }
 
-              return true;
-            })) {
+            return true;
+          })) {
         return true;
       }
     }
@@ -315,12 +295,10 @@ public:
       }
     }
     else if (owner) {
-      if (!get_data_from_selection_owner(
-            atoms,
-            [this, &len]() -> bool {
-              len = m_reply_data->size();
-              return true;
-            })) {
+      if (!get_data_from_selection_owner(atoms, [this, &len]() -> bool {
+            len = m_reply_data->size();
+            return true;
+          })) {
         // Error getting data length
         return 0;
       }
@@ -331,17 +309,19 @@ public:
     return len;
   }
 
+#if CLIP_ENABLE_IMAGE
+
   bool set_image(const image& image) {
     if (!set_x11_selection_owner())
       return false;
 
     m_image = image;
 
-#ifdef HAVE_PNG_H
+  #ifdef HAVE_PNG_H
     // Put a nullptr in the m_data for image/png format and then we'll
     // encode the png data when the image is requested in this format.
     m_data[get_atom(MIME_IMAGE_PNG)] = buffer_ptr();
-#endif
+  #endif
 
     return true;
   }
@@ -354,18 +334,17 @@ public:
         return true;
       }
     }
-#ifdef HAVE_PNG_H
-    else if (owner &&
-             get_data_from_selection_owner(
-               { get_atom(MIME_IMAGE_PNG) },
-               [this, &output_img]() -> bool {
-                 return x11::read_png(&(*m_reply_data)[0],
-                                      m_reply_data->size(),
-                                      &output_img, nullptr);
-               })) {
+  #ifdef HAVE_PNG_H
+    else if (owner && get_data_from_selection_owner({ get_atom(MIME_IMAGE_PNG) },
+                                                    [this, &output_img]() -> bool {
+                                                      return x11::read_png(&(*m_reply_data)[0],
+                                                                           m_reply_data->size(),
+                                                                           &output_img,
+                                                                           nullptr);
+                                                    })) {
       return true;
     }
-#endif
+  #endif
     return false;
   }
 
@@ -377,29 +356,26 @@ public:
         return true;
       }
     }
-#ifdef HAVE_PNG_H
+  #ifdef HAVE_PNG_H
     else if (owner &&
-             get_data_from_selection_owner(
-               { get_atom(MIME_IMAGE_PNG) },
-               [this, &spec]() -> bool {
-                 return x11::read_png(&(*m_reply_data)[0],
-                                      m_reply_data->size(),
-                                      nullptr, &spec);
-               })) {
+             get_data_from_selection_owner({ get_atom(MIME_IMAGE_PNG) }, [this, &spec]() -> bool {
+               return x11::read_png(&(*m_reply_data)[0], m_reply_data->size(), nullptr, &spec);
+             })) {
       return true;
     }
-#endif
+  #endif
     return false;
   }
+
+#endif // CLIP_ENABLE_IMAGE
 
   format register_format(const std::string& name) {
     xcb_atom_t atom = get_atom(name.c_str());
     m_custom_formats.push_back(atom);
-    return (format)(m_custom_formats.size()-1) + kBaseForCustomFormats;
+    return (format)(m_custom_formats.size() - 1) + kBaseForCustomFormats;
   }
 
 private:
-
   void process_x11_events() {
     bool stop = false;
     xcb_generic_event_t* event;
@@ -407,7 +383,6 @@ private:
       int type = (event->response_type & ~0x80);
 
       switch (type) {
-
         case XCB_DESTROY_NOTIFY:
           // To stop the message loop we can just destroy the window
           stop = true;
@@ -416,28 +391,23 @@ private:
         // Someone else has new content in the clipboard, so is
         // notifying us that we should delete our data now.
         case XCB_SELECTION_CLEAR:
-          handle_selection_clear_event(
-            (xcb_selection_clear_event_t*)event);
+          handle_selection_clear_event((xcb_selection_clear_event_t*)event);
           break;
 
           // Someone is requesting the clipboard content from us.
         case XCB_SELECTION_REQUEST:
-          handle_selection_request_event(
-            (xcb_selection_request_event_t*)event);
+          handle_selection_request_event((xcb_selection_request_event_t*)event);
           break;
 
           // We've requested the clipboard content and this is the
           // answer.
         case XCB_SELECTION_NOTIFY:
-          handle_selection_notify_event(
-            (xcb_selection_notify_event_t*)event);
+          handle_selection_notify_event((xcb_selection_notify_event_t*)event);
           break;
 
         case XCB_PROPERTY_NOTIFY:
-          handle_property_notify_event(
-            (xcb_property_notify_event_t*)event);
+          handle_property_notify_event((xcb_property_notify_event_t*)event);
           break;
-
       }
 
       free(event);
@@ -466,15 +436,14 @@ private:
 
       // Set the "property" of "requestor" with the clipboard
       // formats ("targets", atoms) that we provide.
-      xcb_change_property(
-        m_connection,
-        XCB_PROP_MODE_REPLACE,
-        event->requestor,
-        event->property,
-        get_atom(ATOM),
-        8*sizeof(xcb_atom_t),
-        targets.size(),
-        &targets[0]);
+      xcb_change_property(m_connection,
+                          XCB_PROP_MODE_REPLACE,
+                          event->requestor,
+                          event->property,
+                          get_atom(ATOM),
+                          8 * sizeof(xcb_atom_t),
+                          targets.size(),
+                          &targets[0]);
     }
 #ifdef CLIP_SUPPORT_SAVE_TARGETS
     else if (event->target == get_atom(SAVE_TARGETS)) {
@@ -482,28 +451,23 @@ private:
     }
     else if (event->target == get_atom(MULTIPLE)) {
       xcb_get_property_reply_t* reply =
-        get_and_delete_property(event->requestor,
-                                event->property,
-                                get_atom(ATOM_PAIR),
-                                false);
+        get_and_delete_property(event->requestor, event->property, get_atom(ATOM_PAIR), false);
       if (reply) {
-        for (xcb_atom_t
-               *ptr=(xcb_atom_t*)xcb_get_property_value(reply),
-               *end=ptr + (xcb_get_property_value_length(reply)/sizeof(xcb_atom_t));
-             ptr<end; ) {
+        for (xcb_atom_t *ptr = (xcb_atom_t*)xcb_get_property_value(reply),
+                        *end = ptr + (xcb_get_property_value_length(reply) / sizeof(xcb_atom_t));
+             ptr < end;) {
           xcb_atom_t target = *ptr++;
           xcb_atom_t property = *ptr++;
 
-          if (!set_requestor_property_with_clipboard_content(
-                event->requestor,
-                property,
-                target)) {
-            xcb_change_property(
-              m_connection,
-              XCB_PROP_MODE_REPLACE,
-              event->requestor,
-              event->property,
-              XCB_ATOM_NONE, 0, 0, nullptr);
+          if (!set_requestor_property_with_clipboard_content(event->requestor, property, target)) {
+            xcb_change_property(m_connection,
+                                XCB_PROP_MODE_REPLACE,
+                                event->requestor,
+                                event->property,
+                                XCB_ATOM_NONE,
+                                0,
+                                0,
+                                nullptr);
           }
         }
 
@@ -512,26 +476,35 @@ private:
     }
 #endif // CLIP_SUPPORT_SAVE_TARGETS
     else {
-      if (!set_requestor_property_with_clipboard_content(
-            event->requestor,
-            event->property,
-            event->target)) {
-        return;
+      if (!set_requestor_property_with_clipboard_content(event->requestor,
+                                                         event->property,
+                                                         event->target)) {
+        // If the requested "target" type is not present in our
+        // clipboard, we continue normally sending a SelectionNotify
+        // to the "requestor" anyway because some text editors
+        // (e.g. Emacs) request the TIMESTAMP target (without asking
+        // if it's present in TARGETS) after asking for UTF8_STRING.
+        //
+        // Sending the SelectionNotify will wake up the "requestor"
+        // that is asking for the clipboard content. In this way we
+        // avoid a "Timed out waiting for reply from selection owner"
+        // error in Emacs (and probably other text editors).
       }
     }
 
     // Notify the "requestor" that we've already updated the property.
     xcb_selection_notify_event_t notify;
     notify.response_type = XCB_SELECTION_NOTIFY;
-    notify.pad0          = 0;
-    notify.sequence      = 0;
-    notify.time          = event->time;
-    notify.requestor     = event->requestor;
-    notify.selection     = event->selection;
-    notify.target        = event->target;
-    notify.property      = event->property;
+    notify.pad0 = 0;
+    notify.sequence = 0;
+    notify.time = event->time;
+    notify.requestor = event->requestor;
+    notify.selection = event->selection;
+    notify.target = event->target;
+    notify.property = event->property;
 
-    xcb_send_event(m_connection, false,
+    xcb_send_event(m_connection,
+                   false,
                    event->requestor,
                    XCB_EVENT_MASK_NO_EVENT, // SelectionNotify events go without mask
                    (const char*)&notify);
@@ -561,15 +534,14 @@ private:
 
     // Set the "property" of "requestor" with the
     // clipboard content in the requested format ("target").
-    xcb_change_property(
-      m_connection,
-      XCB_PROP_MODE_REPLACE,
-      requestor,
-      property,
-      target,
-      8,
-      it->second->size(),
-      &(*it->second)[0]);
+    xcb_change_property(m_connection,
+                        XCB_PROP_MODE_REPLACE,
+                        requestor,
+                        property,
+                        target,
+                        8,
+                        it->second->size(),
+                        &(*it->second)[0]);
     return true;
   }
 
@@ -582,18 +554,14 @@ private:
       m_target_atom = event->target;
 
     xcb_get_property_reply_t* reply =
-      get_and_delete_property(event->requestor,
-                              event->property,
-                              m_target_atom);
+      get_and_delete_property(event->requestor, event->property, m_target_atom);
     if (reply) {
       // In this case, We're going to receive the clipboard content in
       // chunks of data with several PropertyNotify events.
       if (reply->type == get_atom(INCR)) {
         free(reply);
 
-        reply = get_and_delete_property(event->requestor,
-                                        event->property,
-                                        get_atom(INCR));
+        reply = get_and_delete_property(event->requestor, event->property, get_atom(INCR));
         if (reply) {
           if (xcb_get_property_value_length(reply) == 4) {
             uint32_t n = *(uint32_t*)xcb_get_property_value(reply);
@@ -620,13 +588,10 @@ private:
   }
 
   void handle_property_notify_event(xcb_property_notify_event_t* event) {
-    if (m_incr_process &&
-        event->state == XCB_PROPERTY_NEW_VALUE &&
+    if (m_incr_process && event->state == XCB_PROPERTY_NEW_VALUE &&
         event->atom == get_atom(CLIPBOARD)) {
       xcb_get_property_reply_t* reply =
-        get_and_delete_property(event->window,
-                                event->atom,
-                                m_target_atom);
+        get_and_delete_property(event->window, event->atom, m_target_atom);
       if (reply) {
         m_incr_received = true;
 
@@ -650,17 +615,17 @@ private:
                                                     xcb_atom_t property,
                                                     xcb_atom_t atom,
                                                     bool delete_prop = true) {
-    xcb_get_property_cookie_t cookie =
-      xcb_get_property(m_connection,
-                       delete_prop,
-                       window,
-                       property,
-                       atom,
-                       0, 0x1fffffff); // 0x1fffffff = INT32_MAX / 4
+    xcb_get_property_cookie_t cookie = xcb_get_property(m_connection,
+                                                        delete_prop,
+                                                        window,
+                                                        property,
+                                                        atom,
+                                                        0,
+                                                        // 0x1fffffff = INT32_MAX / 4
+                                                        0x1fffffff);
 
     xcb_generic_error_t* err = nullptr;
-    xcb_get_property_reply_t* reply =
-      xcb_get_property_reply(m_connection, cookie, &err);
+    xcb_get_property_reply_t* reply = xcb_get_property_reply(m_connection, cookie, &err);
     if (err) {
       // TODO report error
       free(err);
@@ -675,7 +640,7 @@ private:
     // n = length of "src" in bytes
     size_t n = xcb_get_property_value_length(reply);
 
-    size_t req = m_reply_offset+n;
+    size_t req = m_reply_offset + n;
     if (!m_reply_data) {
       m_reply_data = std::make_shared<std::vector<uint8_t>>(req);
     }
@@ -685,7 +650,7 @@ private:
       m_reply_data->resize(req);
     }
 
-    std::copy(src, src+n, m_reply_data->begin()+m_reply_offset);
+    std::copy(src, src + n, m_reply_data->begin() + m_reply_offset);
     m_reply_offset += n;
   }
 
@@ -719,9 +684,9 @@ private:
     // text format/atom.
     for (xcb_atom_t atom : atoms) {
       xcb_convert_selection(m_connection,
-                            m_window, // Send us the result
-                            selection, // Clipboard selection
-                            atom, // The clipboard format that we're requesting
+                            m_window,            // Send us the result
+                            selection,           // Clipboard selection
+                            atom,                // The clipboard format that we're requesting
                             get_atom(CLIPBOARD), // Leave result in this window's property
                             XCB_CURRENT_TIME);
 
@@ -734,9 +699,8 @@ private:
         m_incr_received = false;
 
         // Wait a response for 100 milliseconds
-        std::cv_status status =
-          m_cv.wait_for(m_lock,
-                        std::chrono::milliseconds(get_x11_wait_timeout()));
+        std::cv_status status = m_cv.wait_for(m_lock,
+                                              std::chrono::milliseconds(get_x11_wait_timeout()));
         if (status == std::cv_status::no_timeout) {
           // If the condition variable was notified, it means that the
           // callback was called correctly.
@@ -750,27 +714,21 @@ private:
     return false;
   }
 
-  atoms get_atoms(const char** names,
-                  const int n) const {
+  atoms get_atoms(const char** names, const int n) const {
     atoms result(n, 0);
     std::vector<xcb_intern_atom_cookie_t> cookies(n);
 
-    for (int i=0; i<n; ++i) {
+    for (int i = 0; i < n; ++i) {
       auto it = m_atoms.find(names[i]);
       if (it != m_atoms.end())
         result[i] = it->second;
       else
-        cookies[i] = xcb_intern_atom(
-          m_connection, 0,
-          std::strlen(names[i]), names[i]);
+        cookies[i] = xcb_intern_atom(m_connection, 0, std::strlen(names[i]), names[i]);
     }
 
-    for (int i=0; i<n; ++i) {
+    for (int i = 0; i < n; ++i) {
       if (result[i] == 0) {
-        xcb_intern_atom_reply_t* reply =
-          xcb_intern_atom_reply(m_connection,
-                                cookies[i],
-                                nullptr);
+        xcb_intern_atom_reply_t* reply = xcb_intern_atom_reply(m_connection, cookies[i], nullptr);
         if (reply) {
           result[i] = m_atoms[names[i]] = reply->atom;
           free(reply);
@@ -787,14 +745,9 @@ private:
       return it->second;
 
     xcb_atom_t result = 0;
-    xcb_intern_atom_cookie_t cookie =
-      xcb_intern_atom(m_connection, 0,
-                      std::strlen(name), name);
+    xcb_intern_atom_cookie_t cookie = xcb_intern_atom(m_connection, 0, std::strlen(name), name);
 
-    xcb_intern_atom_reply_t* reply =
-      xcb_intern_atom_reply(m_connection,
-                            cookie,
-                            nullptr);
+    xcb_intern_atom_reply_t* reply = xcb_intern_atom_reply(m_connection, cookie, nullptr);
     if (reply) {
       result = m_atoms[name] = reply->atom;
       free(reply);
@@ -804,9 +757,8 @@ private:
 
   xcb_atom_t get_atom(CommonAtom i) const {
     if (m_common_atoms.empty()) {
-      m_common_atoms =
-        get_atoms(kCommonAtomNames,
-                  sizeof(kCommonAtomNames) / sizeof(kCommonAtomNames[0]));
+      m_common_atoms = get_atoms(kCommonAtomNames,
+                                 sizeof(kCommonAtomNames) / sizeof(kCommonAtomNames[0]));
     }
     return m_common_atoms[i];
   }
@@ -818,6 +770,7 @@ private:
         "UTF8_STRING",
         "text/plain;charset=utf-8",
         "text/plain;charset=UTF-8",
+        "GTK_TEXT_BUFFER_CONTENTS", // Required for gedit (and maybe gtk+ apps)
         // ANSI C strings?
         "STRING",
         "TEXT",
@@ -828,23 +781,29 @@ private:
     return m_text_atoms;
   }
 
+#if CLIP_ENABLE_IMAGE
+
   const atoms& get_image_format_atoms() const {
     if (m_image_atoms.empty()) {
-#ifdef HAVE_PNG_H
+  #ifdef HAVE_PNG_H
       m_image_atoms.push_back(get_atom(MIME_IMAGE_PNG));
-#endif
+  #endif
     }
     return m_image_atoms;
   }
+
+#endif // CLIP_ENABLE_IMAGE
 
   atoms get_format_atoms(const format f) const {
     atoms atoms;
     if (f == text_format()) {
       atoms = get_text_format_atoms();
     }
+#if CLIP_ENABLE_IMAGE
     else if (f == image_format()) {
       atoms = get_image_format_atoms();
     }
+#endif // CLIP_ENABLE_IMAGE
     else {
       xcb_atom_t atom = get_format_atom(f);
       if (atom)
@@ -857,11 +816,9 @@ private:
   // This can be used to print debugging messages.
   std::string get_atom_name(xcb_atom_t atom) const {
     std::string result;
-    xcb_get_atom_name_cookie_t cookie =
-      xcb_get_atom_name(m_connection, atom);
+    xcb_get_atom_name_cookie_t cookie = xcb_get_atom_name(m_connection, atom);
     xcb_generic_error_t* err = nullptr;
-    xcb_get_atom_name_reply_t* reply =
-      xcb_get_atom_name_reply(m_connection, cookie, &err);
+    xcb_get_atom_name_reply_t* reply = xcb_get_atom_name_reply(m_connection, cookie, &err);
     if (err) {
       free(err);
     }
@@ -871,7 +828,7 @@ private:
         result.resize(len);
         char* name = xcb_get_atom_name_name(reply);
         if (name)
-          std::copy(name, name+len, result.begin());
+          std::copy(name, name + len, result.begin());
       }
       free(reply);
     }
@@ -880,14 +837,11 @@ private:
 #endif
 
   bool set_x11_selection_owner() const {
-    xcb_void_cookie_t cookie =
-      xcb_set_selection_owner_checked(m_connection,
-                                      m_window,
-                                      get_atom(CLIPBOARD),
-                                      XCB_CURRENT_TIME);
-    xcb_generic_error_t* err =
-      xcb_request_check(m_connection,
-                        cookie);
+    xcb_void_cookie_t cookie = xcb_set_selection_owner_checked(m_connection,
+                                                               m_window,
+                                                               get_atom(CLIPBOARD),
+                                                               XCB_CURRENT_TIME);
+    xcb_generic_error_t* err = xcb_request_check(m_connection, cookie);
     if (err) {
       free(err);
       return false;
@@ -897,9 +851,8 @@ private:
 
   xcb_window_t get_x11_selection_owner() const {
     xcb_window_t result = 0;
-    xcb_get_selection_owner_cookie_t cookie =
-      xcb_get_selection_owner(m_connection,
-                              get_atom(CLIPBOARD));
+    xcb_get_selection_owner_cookie_t cookie = xcb_get_selection_owner(m_connection,
+                                                                      get_atom(CLIPBOARD));
 
     xcb_get_selection_owner_reply_t* reply =
       xcb_get_selection_owner_reply(m_connection, cookie, nullptr);
@@ -919,7 +872,7 @@ private:
   }
 
   void encode_data_on_demand(std::pair<const xcb_atom_t, buffer_ptr>& e) {
-#ifdef HAVE_PNG_H
+#if defined(CLIP_ENABLE_IMAGE) && defined(HAVE_PNG_H)
     if (e.first == get_atom(MIME_IMAGE_PNG)) {
       assert(m_image.is_valid());
       if (!m_image.is_valid())
@@ -927,13 +880,11 @@ private:
 
       std::vector<uint8_t> output;
       if (x11::write_png(m_image, output)) {
-        e.second =
-          std::make_shared<std::vector<uint8_t>>(
-            std::move(output));
+        e.second = std::make_shared<std::vector<uint8_t>>(std::move(output));
       }
       // else { TODO report png conversion errors }
     }
-#endif
+#endif // defined(CLIP_ENABLE_IMAGE) && defined(HAVE_PNG_H)
   }
 
   // Access to the whole Manager
@@ -970,7 +921,7 @@ private:
   // fails, the callback can return false and finally the get_image()
   // will return false (i.e. there is data, but it's not a valid image
   // format).
-  bool m_callback_result;
+  std::atomic<bool> m_callback_result;
 
   // Cache of known atoms
   mutable std::map<std::string, xcb_atom_t> m_atoms;
@@ -980,7 +931,9 @@ private:
 
   // Cache of atoms related to text or image content
   mutable atoms m_text_atoms;
+#if CLIP_ENABLE_IMAGE
   mutable atoms m_image_atoms;
+#endif
 
   // Actual clipboard data generated by us (when we "copy" content in
   // the clipboard, it means that we own the X11 "CLIPBOARD"
@@ -992,7 +945,9 @@ private:
   // in some specific format (e.g. image/png) we want to keep a copy
   // of the image and make the conversion when the clipboard data is
   // requested by other process.
+#if CLIP_ENABLE_IMAGE
   mutable image m_image;
+#endif
 
   // True if we have received an INCR notification so we're going to
   // process several PropertyNotify to concatenate all data chunks.
@@ -1072,6 +1027,8 @@ size_t lock::impl::get_data_length(format f) const {
   return manager->get_data_length(f);
 }
 
+#if CLIP_ENABLE_IMAGE
+
 bool lock::impl::set_image(const image& image) {
   return manager->set_image(image);
 }
@@ -1083,6 +1040,8 @@ bool lock::impl::get_image(image& output_img) const {
 bool lock::impl::get_image_spec(image_spec& spec) const {
   return manager->get_image_spec(spec);
 }
+
+#endif // CLIP_ENABLE_IMAGE
 
 format register_format(const std::string& name) {
   return get_manager()->register_format(name);

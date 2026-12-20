@@ -4,7 +4,7 @@
  *
  *   FreeType error codes (specification).
  *
- * Copyright (C) 2002-2024 by
+ * Copyright (C) 2002-2026 by
  * David Turner, Robert Wilhelm, and Werner Lemberg.
  *
  * This file is part of the FreeType project, and may only be used,
@@ -82,6 +82,8 @@
                 "missing module" )
   FT_ERRORDEF_( Missing_Property,                            0x0C,
                 "missing property" )
+  FT_ERRORDEF_( Too_Many_References,                         0x0D,
+                "too many references" )
 
   /* glyph/character errors */
 

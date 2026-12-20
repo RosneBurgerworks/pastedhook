@@ -20,6 +20,7 @@
 #include "nospread.hpp"
 #include "Warp.hpp"
 #include "Tickbase.hpp"
+#include "lagcomp.hpp"
 #include <game/shared/imovehelper.h>
 
 settings::Boolean roll_speedhack{ "misc.roll-speedhack", "false" };
@@ -293,6 +294,7 @@ DEFINE_HOOKED_METHOD(CreateMove, bool, void *this_, float input_sample_time, CUs
         PROF_SECTION(CM_LocalPlayer);
         g_pLocalPlayer->Update();
     }
+    lagcomp::onCreateMove();
     PrecalculateCanShoot();
     if (firstcm)
     {

@@ -6,6 +6,8 @@
  */
 
 #include "lagcomp.hpp"
+#include "movesim.hpp"
+#include "projsolve.hpp"
 #include "hacks/Keybinds.hpp"
 #include <hacks/Aimbot.hpp>
 #include <hacks/CatBot.hpp>
@@ -22,7 +24,13 @@
 #include "Warp.hpp"
 #include "AntiCheatBypass.hpp"
 #include "NavBot.hpp"
+#include "velocity.hpp"
 #include "hacks/AutoRocketJump.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 namespace hacks::shared::aimbot
 {
 static settings::Boolean normal_enable{ "aimbot.enable", "false" };
@@ -58,8 +66,14 @@ static settings::Boolean projectile_aimbot{ "aimbot.projectile.enable", "true" }
 static settings::Float proj_gravity{ "aimbot.projectile.gravity", "0" };
 static settings::Float proj_speed{ "aimbot.projectile.speed", "0" };
 static settings::Float proj_start_vel{ "aimbot.projectile.initial-velocity", "0" };
-
+static settings::Float bow_autoshoot{ "aimbot.projectile.huntsman-autoshoot", "0" };
 static settings::Float sticky_autoshoot{ "aimbot.projectile.sticky-autoshoot", "0.5" };
+
+static settings::Boolean proj_solver{ "aimbot.projectile.solver", "true" };
+static settings::Int proj_strafe{ "aimbot.projectile.strafe", "1" };
+static settings::Float proj_max_time{ "aimbot.projectile.max-time", "1.5" };
+static settings::Boolean proj_splash{ "aimbot.projectile.splash", "true" };
+static settings::Int proj_budget{ "aimbot.projectile.solve-budget", "6" };
 
 static settings::Boolean aimbot_debug{ "aimbot.debug", "0" };
 
@@ -68,14 +82,13 @@ static settings::Float rev_distance{ "aimbot.rev.distance", "1500.0" };
 static settings::Boolean minigun_tapfire{ "aimbot.auto.tapfire", "false" };
 static settings::Boolean auto_zoom{ "aimbot.auto.zoom", "0" };
 static settings::Boolean auto_unzoom{ "aimbot.auto.unzoom", "0" };
-static settings::Int zoom_distance{ "aimbot.zoom.distance", "1250" }; // that's default zoom distance
+static settings::Int zoom_distance{ "aimbot.zoom.distance", "1250" };
 
-static settings::Boolean backtrackAimbot{ "aimbot.backtrack", "0" };
-static settings::Boolean backtrackLastTickOnly("aimbot.backtrack.only-last-tick", "true");
+static settings::Boolean backtrack_aimbot{ "aimbot.backtrack", "0" };
+static settings::Boolean backtrack_last_tick_only{ "aimbot.backtrack.only-last-tick", "true" };
+static settings::Boolean backtrack_vischeck_all{ "aimbot.backtrack.vischeck-all", "0" };
 static bool force_backtrack_aimbot = false;
-static settings::Boolean backtrackVischeckAll{ "aimbot.backtrack.vischeck-all", "0" };
 
-// TODO maybe these should be moved into "Targeting"
 static settings::Float max_range{ "aimbot.target.max-range", "4096" };
 static settings::Boolean ignore_vaccinator{ "aimbot.target.ignore-vaccinator", "1" };
 static settings::Boolean ignore_deadringer{ "aimbot.target.ignore-deadringer", "1" };
@@ -85,70 +98,109 @@ static settings::Boolean npcs{ "aimbot.target.npcs", "1" };
 static settings::Boolean stickybot{ "aimbot.target.stickybomb", "0" };
 static settings::Boolean rageonly{ "aimbot.target.ignore-non-rage", "0" };
 static settings::Int teammates{ "aimbot.target.teammates", "0" };
+static settings::Boolean ignore_cloak{ "aimbot.target.ignore-cloaked-spies", "1" };
 
-/*
- * 0 Always on
- * 1 Disable if being spectated in first person
- * 2 Disable if being spectated
- */
-static settings::Int specmode("aimbot.spectator-mode", "0");
-static settings::Boolean specenable("aimbot.spectator.enable", "0");
-static settings::Float specfov("aimbot.spectator.fov", "0");
-static settings::Int specslow("aimbot.spectator.slow", "0");
+static settings::Int specmode{ "aimbot.spectator-mode", "0" };
+static settings::Boolean specenable{ "aimbot.spectator.enable", "0" };
+static settings::Float specfov{ "aimbot.spectator.fov", "0" };
+static settings::Int specslow{ "aimbot.spectator.slow", "0" };
 
 settings::Boolean engine_projpred{ "aimbot.debug.engine-pp", "1" };
-int slow_aim;
-float fov;
-bool enable;
-bool projectile_self_damage = false;
+
 #if ENABLE_VISUALS
 static settings::Boolean fov_draw{ "aimbot.fov-circle.enable", "0" };
 static settings::Float fovcircle_opacity{ "aimbot.fov-circle.opacity", "0.7" };
 #endif
 
-int PreviousX, PreviousY;
-int CurrentX, CurrentY;
+static int slow_aim = 0;
+static float fov    = 0.0f;
+static bool enable  = false;
 
-float last_mouse_check = 0;
-float stop_moving_time = 0;
+static bool projectile_mode        = false;
+static bool projectile_required    = false;
+static float cur_proj_speed        = 0.0f;
+static float cur_proj_grav         = 0.0f;
+static float cur_proj_start_vel    = 0.0f;
+static bool should_backtrack_cache = false;
+static projsolve::Model proj_model{};
 
-settings::Boolean ignore_cloak{ "aimbot.target.ignore-cloaked-spies", "1" };
-// Projectile info
-bool projectile_mode{ false };
-float cur_proj_speed{ 0.0f };
-float cur_proj_grav{ 0.0f };
-float cur_proj_start_vel{ 0.0f };
+static aim_target target_last;
+static bool aimed_this_tick = false;
+static bool slow_can_shoot  = false;
+static int tapfire_delay    = 0;
 
-bool shouldbacktrack_cache = false;
-// Func to find value of how far to target ents
-inline float EffectiveTargetingRange()
+#if ENABLE_VISUALS
+struct draw_state
 {
+    bool has_target{ false };
+    Vector aim_position{ 0.0f, 0.0f, 0.0f };
+    Vector target_origin{ 0.0f, 0.0f, 0.0f };
+    rgba_t target_color{ colors::white };
+    std::vector<Vector> arc{};
+    float stamp{ 0.0f };
+};
+
+static draw_state draw_live;
+static draw_state draw_snapshot;
+static std::mutex draw_mutex;
+
+static int prev_mouse_x = 0, prev_mouse_y = 0;
+static int cur_mouse_x = 0, cur_mouse_y = 0;
+static float last_mouse_check = 0.0f;
+static float stop_moving_time = 0.0f;
+#endif
+
+static constexpr unsigned BULLET_MASK     = MASK_SOLID | CONTENTS_HITBOX;
+static constexpr float BULLET_RANGE       = 8192.0f;
+static constexpr int HITSCAN_TRACE_BUDGET = 32;
+static constexpr int MAX_HITBOX_POINTS    = 15;
+static constexpr float MIN_POINT_SCALE    = 0.1f;
+static constexpr float MAX_POINT_SCALE    = 0.95f;
+static constexpr int SCAN_BUDGET_HITSCAN  = 64;
+static constexpr float FOV_PREGATE_MARGIN = 12.0f;
+static constexpr float PROJ_POINT_MARGIN  = 8.0f;
+static constexpr float PROJ_SPLASH_MARGIN = 24.0f;
+static constexpr float DRAW_STALE_TIME    = 0.5f;
+static constexpr int BODY_HITBOX_ORDER[]  = { hitbox_t::spine_2, hitbox_t::spine_1, hitbox_t::spine_3, hitbox_t::spine_0, hitbox_t::pelvis, hitbox_t::head, hitbox_t::upperArm_L, hitbox_t::upperArm_R, hitbox_t::hip_L, hitbox_t::hip_R, hitbox_t::knee_L, hitbox_t::knee_R, hitbox_t::foot_L, hitbox_t::foot_R, hitbox_t::lowerArm_L, hitbox_t::lowerArm_R, hitbox_t::hand_L, hitbox_t::hand_R };
+static constexpr float FACE_DIRECTIONS[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+
+static settings::Float multipoint_scale{ "aimbot.multipoint.scale", "0.75" };
+
+Vector predictEntity(aim_target &target);
+static aim_target getTarget(CachedEntity *entity);
+static void doSlowAim(Vector &input_angle);
+static void doAutoshoot(aim_target target = {});
+static bool aim(aim_target target);
+
+static float effectiveTargetingRange()
+{
+    if (CE_BAD(LOCAL_W))
+        return (float) max_range;
     if (GetWeaponMode() == weapon_melee)
         return (float) re::C_TFWeaponBaseMelee::GetSwingRange(RAW_ENT(LOCAL_W));
-    else if (LOCAL_W->m_iClassID() == CL_CLASS(CTFFlameThrower))
-        return 310.0f; // Pyros only have so much until their flames hit
-    else if (LOCAL_W->m_iClassID() == CL_CLASS(CTFWeaponFlameBall))
-        return 512.0f; // Dragons Fury is fast but short range
-
+    if (LOCAL_W->m_iClassID() == CL_CLASS(CTFFlameThrower))
+        return 310.0f;
+    if (LOCAL_W->m_iClassID() == CL_CLASS(CTFWeaponFlameBall))
+        return 512.0f;
     return (float) max_range;
 }
-inline bool isHitboxMedium(int hitbox)
-{
-    switch (hitbox)
-    {
-    case 1:
-    case 2:
-    case 3:
-    case 4:
-    case 5:
-        return true;
 
+static bool isHitboxMedium(int hb)
+{
+    switch (hb)
+    {
+    case hitbox_t::pelvis:
+    case hitbox_t::spine_0:
+    case hitbox_t::spine_1:
+    case hitbox_t::spine_2:
+    case hitbox_t::spine_3:
+        return true;
     default:
         return false;
     }
 }
-inline bool playerTeamCheck(CachedEntity *entity)
 
+static bool playerTeamCheck(CachedEntity *entity)
 {
     if ((int) teammates == 2 || (entity->m_bEnemy() && !teammates) || (!entity->m_bEnemy() && teammates) || (CE_GOOD(LOCAL_W) && LOCAL_W->m_iClassID() == CL_CLASS(CTFCrossbow) && entity->m_iHealth() < entity->m_iMaxHealth()))
         return true;
@@ -156,28 +208,126 @@ inline bool playerTeamCheck(CachedEntity *entity)
         return true;
     return false;
 }
-// Am I holding Hitman's Heatmaker ?
-inline bool CarryingHeatmaker()
+
+static bool carryingHeatmaker()
 {
     return CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) == 752;
 }
-// A function to find the best hitbox for a target
-inline int BestHitbox(CachedEntity *target)
+
+static bool headshotMatters()
 {
-    // Switch based apon the hitbox mode set by the user
+    if (CE_BAD(LOCAL_W))
+        return false;
+    if (g_pLocalPlayer->holding_sniper_rifle)
+        return CanHeadshot();
+    return IsAmbassador(LOCAL_W) && AmbassadorCanHeadshot();
+}
+
+static bool isGrounded(CachedEntity *ent)
+{
+    return (CE_INT(ent, netvar.iFlags) & FL_ONGROUND) != 0;
+}
+
+static bool wantsSplash(int class_id)
+{
+    return is_rocket(class_id) || class_is(class_id, CL_CLASS(CTFPipebombLauncher), CL_CLASS(CTFGrenadeLauncher), CL_CLASS(CTFCannon));
+}
+
+static int notVisibleHitbox(CachedEntity *target, int preferred)
+{
+    if (target->hitboxes.VisibilityCheck(preferred))
+        return preferred;
+    return hitbox_t::spine_1;
+}
+
+static int autoHitbox(CachedEntity *target)
+{
+    int preferred     = hitbox_t::spine_1;
+    int target_health = target->m_iHealth();
+    int ci            = LOCAL_W->m_iClassID();
+
+    const bool wait_hs_sniper = wait_for_headshot && g_pLocalPlayer->holding_sniper_rifle && g_pLocalPlayer->bZoomed && CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) != 230;
+    if (CanHeadshot() || wait_hs_sniper)
+    {
+        float cdmg = CE_FLOAT(LOCAL_W, netvar.flChargedDamage);
+        float bdmg = 50.0f;
+        if (carryingHeatmaker())
+        {
+            bdmg = (bdmg * 0.80f) - 1.0f;
+            cdmg = (cdmg * 0.80f) - 1.0f;
+        }
+        if (HasCondition<TFCond_UberBulletResist>(target))
+        {
+            bdmg = (bdmg * 0.25f) - 1.0f;
+            cdmg = (cdmg * 0.25f) - 1.0f;
+        }
+        else if (HasCondition<TFCond_SmallBulletResist>(target))
+        {
+            bdmg = (bdmg * 0.90f) - 1.0f;
+            cdmg = (cdmg * 0.90f) - 1.0f;
+        }
+        else if (IsPlayerInvisible(target))
+        {
+            bdmg = (bdmg * 0.80f) - 1.0f;
+            cdmg = (cdmg * 0.80f) - 1.0f;
+        }
+        if (std::floor(cdmg) >= target_health || IsPlayerCritBoosted(g_pLocalPlayer->entity) || (target_health <= std::floor(bdmg) && target_health <= 150))
+            return hitbox_t::spine_1;
+        return hitbox_t::head;
+    }
+
+    if (ci == CL_CLASS(CTFCompoundBow))
+    {
+        float begincharge = CE_FLOAT(g_pLocalPlayer->weapon(), netvar.flChargeBeginTime);
+        float charge      = g_GlobalVars->curtime - begincharge;
+        int damage        = std::floor(50.0f + 70.0f * fminf(1.0f, charge));
+        return damage >= target_health ? hitbox_t::spine_1 : hitbox_t::head;
+    }
+
+    if (IsAmbassador(g_pLocalPlayer->weapon()))
+    {
+        if (target_health <= 18 || IsPlayerCritBoosted(g_pLocalPlayer->entity) || target->m_flDistance() > 1200.0f)
+            return hitbox_t::spine_1;
+        if (AmbassadorCanHeadshot() || wait_for_headshot)
+            return hitbox_t::head;
+    }
+    else if (ci == CL_CLASS(CTFPipebombLauncher) || is_rocket(ci))
+    {
+        if (isGrounded(target))
+            preferred = notVisibleHitbox(target, hitbox_t::foot_L);
+    }
+    return preferred;
+}
+
+static int closestHitbox(CachedEntity *target)
+{
+    int closest       = -1;
+    float closest_fov = 256.0f;
+    for (int i = 0; i < target->hitboxes.GetNumHitboxes(); ++i)
+    {
+        auto *box = target->hitboxes.GetHitbox(i);
+        if (!box)
+            continue;
+        float score = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, box->center);
+        if (score < closest_fov || closest == -1)
+        {
+            closest     = i;
+            closest_fov = score;
+        }
+    }
+    return closest;
+}
+
+static int bestHitbox(CachedEntity *target)
+{
     switch (*hitbox_mode)
     {
     case 0:
-        // AUTO priority
         return autoHitbox(target);
-        break;
     case 1:
-    { // AUTO priority, return closest hitbox to crosshair
-        return ClosestHitbox(target);
-    }
-    break;
+        return closestHitbox(target);
     case 2:
-    { // STATIC priority, return a user chosen hitbox
+    {
         const int chosen = *hitbox;
         const int count  = target->hitboxes.GetNumHitboxes();
         if (chosen >= 0 && chosen < count)
@@ -188,52 +338,30 @@ inline int BestHitbox(CachedEntity *target)
             return 0;
         return -1;
     }
-    break;
     default:
         break;
     }
-    // Hitbox machine :b:roke
     return -1;
 }
-inline float projectileHitboxSize(int projectile_size)
+
+static void updateShouldBacktrack(bool backtrack_available = true)
 {
-    if (class_is(projectile_size, CL_CLASS(CTFRocketLauncher), CL_CLASS(CTFRocketLauncher_Mortar), CL_CLASS(CTFRocketLauncher_AirStrike), CL_CLASS(CTFRocketLauncher_DirectHit), CL_CLASS(CTFPipebombLauncher), CL_CLASS(CTFGrenadeLauncher), CL_CLASS(CTFCannon)))
-        return 4.0f;
-    if (class_is(projectile_size, CL_CLASS(CTFFlareGun), CL_CLASS(CTFFlareGun_Revenge), CL_CLASS(CTFDRGPomson)))
-        return 2.0f;
-    if (class_is(projectile_size, CL_CLASS(CTFSyringeGun), CL_CLASS(CTFCompoundBow)))
-        return 1.0f;
-    return 3.0f;
-}
-inline void updateShouldBacktrack()
-{
-    if (hacks::tf2::backtrack::hasData() || projectile_mode || !(*backtrackAimbot || force_backtrack_aimbot))
-        shouldbacktrack_cache = false;
+    if (!backtrack_available || hacks::tf2::backtrack::hasData() || projectile_mode || !(*backtrack_aimbot || force_backtrack_aimbot))
+        should_backtrack_cache = false;
     else
-        shouldbacktrack_cache = true;
+        should_backtrack_cache = true;
 }
 
-inline bool shouldBacktrack(CachedEntity *ent)
+static bool shouldBacktrack(CachedEntity *ent)
 {
-    if (!shouldbacktrack_cache)
+    if (!should_backtrack_cache)
         return false;
-    else if (ent && ent->m_Type() != ENTITY_PLAYER)
+    if (ent && ent->m_Type() != ENTITY_PLAYER)
         return false;
-    else if (!tf2::backtrack::getGoodTicks(ent))
+    if (!tf2::backtrack::getGoodTicks(ent))
         return false;
     return true;
 }
-
-static constexpr unsigned int BULLET_MASK  = MASK_SOLID | CONTENTS_HITBOX;
-static constexpr float BULLET_RANGE         = 8192.0f;
-static constexpr int HITSCAN_TRACE_BUDGET   = 32;
-static constexpr int MAX_HITBOX_POINTS      = 15;
-static constexpr float MIN_POINT_SCALE      = 0.1f;
-static constexpr float MAX_POINT_SCALE      = 0.95f;
-static constexpr int BODY_HITBOX_ORDER[]    = { hitbox_t::spine_2, hitbox_t::spine_1, hitbox_t::spine_3, hitbox_t::spine_0, hitbox_t::pelvis, hitbox_t::head, hitbox_t::upperArm_L, hitbox_t::upperArm_R, hitbox_t::hip_L, hitbox_t::hip_R, hitbox_t::knee_L, hitbox_t::knee_R, hitbox_t::foot_L, hitbox_t::foot_R, hitbox_t::lowerArm_L, hitbox_t::lowerArm_R, hitbox_t::hand_L, hitbox_t::hand_R };
-static constexpr float FACE_DIRECTIONS[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-
-static settings::Float multipoint_scale{ "aimbot.multipoint.scale", "0.75" };
 
 class FilterShot : public trace::FilterDefault
 {
@@ -254,18 +382,10 @@ struct box_hit
 {
     int hitbox     = -1;
     float fraction = FLT_MAX;
+    float depth    = 0.0f;
 };
 
-static bool headshotMatters()
-{
-    if (CE_BAD(LOCAL_W))
-        return false;
-    if (g_pLocalPlayer->holding_sniper_rifle)
-        return CanHeadshot();
-    return IsAmbassador(LOCAL_W) && AmbassadorCanHeadshot();
-}
-
-static bool rayEntersBox(const matrix3x4_t &bone, const mstudiobbox_t *box, const Vector &start, const Vector &delta, float &enter)
+static bool rayEntersBox(const matrix3x4_t &bone, const mstudiobbox_t *box, const Vector &start, const Vector &delta, float &enter, float &exit)
 {
     const Vector origin(bone[0][3], bone[1][3], bone[2][3]);
     const Vector relative = start - origin;
@@ -294,6 +414,7 @@ static bool rayEntersBox(const matrix3x4_t &bone, const mstudiobbox_t *box, cons
             return false;
     }
     enter = near_t;
+    exit  = far_t;
     return true;
 }
 
@@ -309,14 +430,43 @@ static box_hit firstHitbox(CachedEntity *ent, const Vector &start, const Vector 
         const int bone = hb->bbox->bone;
         if (bone < 0 || bone >= (int) ent->hitboxes.bones.size())
             continue;
-        float enter;
-        if (rayEntersBox(ent->hitboxes.bones[bone], hb->bbox, start, delta, enter) && enter < best.fraction)
+        float enter, exit;
+        if (rayEntersBox(ent->hitboxes.bones[bone], hb->bbox, start, delta, enter, exit) && enter < best.fraction)
         {
             best.hitbox   = i;
             best.fraction = enter;
+            best.depth    = exit - enter;
         }
     }
     return best;
+}
+
+static Vector entityVelocity(CachedEntity *ent)
+{
+    Vector vel{ 0.0f, 0.0f, 0.0f };
+    if (!ent || CE_BAD(ent) || !velocity::EstimateAbsVelocity)
+        return vel;
+    velocity::EstimateAbsVelocity(RAW_ENT(ent), vel);
+    if (!std::isfinite(vel.x) || !std::isfinite(vel.y) || !std::isfinite(vel.z))
+        return { 0.0f, 0.0f, 0.0f };
+    return vel;
+}
+
+static Vector aimCompensation(CachedEntity *ent)
+{
+    const Vector none{ 0.0f, 0.0f, 0.0f };
+    if (!ent || CE_BAD(ent) || !current_user_cmd)
+        return none;
+    if (shouldBacktrack(ent))
+        return none;
+    int ticks;
+    if (auto tick = lagcomp::tickFor(ent))
+        ticks = lagcomp::residualFor(*tick);
+    else
+        ticks = lagcomp::staleTicks();
+    if (ticks <= 0)
+        return none;
+    return entityVelocity(ent) * TICKS_TO_TIME(ticks);
 }
 
 static bool pathClear(CachedEntity *ent, const Vector &start, const Vector &end)
@@ -330,51 +480,110 @@ static bool pathClear(CachedEntity *ent, const Vector &start, const Vector &end)
     return !tr.startsolid && tr.fraction >= 1.0f;
 }
 
-static bool shotLands(CachedEntity *ent, const Vector &eye, const Vector &direction, int wanted, bool exact, int &budget)
+static bool shotLands(CachedEntity *ent, const Vector &eye, const Vector &direction, int wanted, bool exact, int &budget, const Vector &comp)
 {
     const Vector delta = direction * BULLET_RANGE;
-    const box_hit hit  = firstHitbox(ent, eye, delta);
+    const box_hit hit  = firstHitbox(ent, eye - comp, delta);
     if (hit.hitbox < 0 || (exact && hit.hitbox != wanted) || budget <= 0)
         return false;
     --budget;
     return pathClear(ent, eye, eye + delta * hit.fraction);
 }
 
-static int hitboxPoints(CachedEntity *ent, int hitbox, Vector out[MAX_HITBOX_POINTS])
+static int hitboxPoints(CachedEntity *ent, int hb, const Vector &comp, Vector out[MAX_HITBOX_POINTS])
 {
-    auto *hb = ent->hitboxes.GetHitbox(hitbox);
-    if (!hb || !hb->bbox)
+    auto *box = ent->hitboxes.GetHitbox(hb);
+    if (!box || !box->bbox)
         return 0;
-    const int bone = hb->bbox->bone;
+    const int bone = box->bbox->bone;
     if (bone < 0 || bone >= (int) ent->hitboxes.bones.size())
         return 0;
     const matrix3x4_t &matrix = ent->hitboxes.bones[bone];
-    const Vector center       = (hb->bbox->bbmin + hb->bbox->bbmax) * 0.5f;
+    const Vector center       = (box->bbox->bbmin + box->bbox->bbmax) * 0.5f;
     int n                     = 0;
-    VectorTransform(center, matrix, out[n++]);
+    VectorTransform(center, matrix, out[n]);
+    out[n++] += comp;
     if (!*multipoint)
         return n;
-    const Vector half = (hb->bbox->bbmax - hb->bbox->bbmin) * 0.5f * std::clamp(*multipoint_scale, MIN_POINT_SCALE, MAX_POINT_SCALE);
+    Vector half           = (box->bbox->bbmax - box->bbox->bbmin) * 0.5f * std::clamp(*multipoint_scale, MIN_POINT_SCALE, MAX_POINT_SCALE);
+    const Vector min_half = (box->bbox->bbmax - box->bbox->bbmin) * 0.5f * MIN_POINT_SCALE;
+    const float margin    = comp.Length();
+    if (margin > 0.0f)
+    {
+        half.x = std::max(min_half.x, half.x - margin);
+        half.y = std::max(min_half.y, half.y - margin);
+        half.z = std::max(min_half.z, half.z - margin);
+    }
     for (const auto &face : FACE_DIRECTIONS)
-        VectorTransform(center + Vector(face[0] * half.x, face[1] * half.y, face[2] * half.z), matrix, out[n++]);
+    {
+        VectorTransform(center + Vector(face[0] * half.x, face[1] * half.y, face[2] * half.z), matrix, out[n]);
+        out[n++] += comp;
+    }
     for (int corner = 0; corner < 8; ++corner)
-        VectorTransform(center + Vector((corner & 1) ? half.x : -half.x, (corner & 2) ? half.y : -half.y, (corner & 4) ? half.z : -half.z), matrix, out[n++]);
+    {
+        VectorTransform(center + Vector((corner & 1) ? half.x : -half.x, (corner & 2) ? half.y : -half.y, (corner & 4) ? half.z : -half.z), matrix, out[n]);
+        out[n++] += comp;
+    }
     return n;
 }
 
-static bool hitboxShot(CachedEntity *ent, int hitbox, bool exact, int &budget, Vector &out)
+static bool hitboxShot(CachedEntity *ent, int hb, bool exact, int &budget, const Vector &comp, Vector &out)
 {
     Vector points[MAX_HITBOX_POINTS];
-    const int n      = hitboxPoints(ent, hitbox, points);
-    const Vector eye = g_pLocalPlayer->v_Eye;
-    for (int i = 0; i < n && budget > 0; ++i)
+    const int n = hitboxPoints(ent, hb, comp, points);
+    if (n <= 0)
+        return false;
+    const Vector eye    = g_pLocalPlayer->v_Eye;
+    const Vector origin = eye - comp;
+
+    auto *box                 = ent->hitboxes.GetHitbox(hb);
+    const mstudiobbox_t *bbox = box ? box->bbox : nullptr;
+    const matrix3x4_t *bone   = nullptr;
+    if (bbox && bbox->bone >= 0 && bbox->bone < (int) ent->hitboxes.bones.size())
+        bone = &ent->hitboxes.bones[bbox->bone];
+
+    int order[MAX_HITBOX_POINTS];
+    float depth[MAX_HITBOX_POINTS];
+    int m = 0;
+    for (int i = 0; i < n; ++i)
     {
         Vector direction = points[i] - eye;
         if (direction.NormalizeInPlace() < 1.0f)
             continue;
-        if (shotLands(ent, eye, direction, hitbox, exact, budget))
+        float chord = 0.0f;
+        if (bone && bbox)
         {
-            out = points[i];
+            float enter, exit;
+            if (rayEntersBox(*bone, bbox, origin, direction * BULLET_RANGE, enter, exit))
+                chord = (exit - enter) * BULLET_RANGE;
+        }
+        order[m] = i;
+        depth[m] = chord;
+        ++m;
+    }
+    for (int i = 1; i < m; ++i)
+    {
+        const int carry_idx   = order[i];
+        const float carry_val = depth[i];
+        int j                 = i - 1;
+        while (j >= 0 && depth[j] < carry_val)
+        {
+            depth[j + 1] = depth[j];
+            order[j + 1] = order[j];
+            --j;
+        }
+        depth[j + 1] = carry_val;
+        order[j + 1] = carry_idx;
+    }
+
+    for (int k = 0; k < m && budget > 0; ++k)
+    {
+        Vector direction = points[order[k]] - eye;
+        if (direction.NormalizeInPlace() < 1.0f)
+            continue;
+        if (shotLands(ent, eye, direction, hb, exact, budget, comp))
+        {
+            out = points[order[k]];
             return true;
         }
     }
@@ -391,7 +600,7 @@ static bool entityShotLands(CachedEntity *ent, const Vector &eye, const Vector &
     return (IClientEntity *) tr.m_pEnt == RAW_ENT(ent);
 }
 
-static bool BulletRayOnHitbox(const AimbotTarget_t &target)
+static bool bulletRayOnHitbox(const aim_target &target)
 {
     if (!target.ent || CE_BAD(LOCAL_E))
         return false;
@@ -404,10 +613,10 @@ static bool BulletRayOnHitbox(const AimbotTarget_t &target)
         return entityShotLands(target.ent, g_pLocalPlayer->v_Eye, forward);
     int budget       = 1;
     const bool exact = target.hitbox == hitbox_t::head && headshotMatters();
-    return shotLands(target.ent, g_pLocalPlayer->v_Eye, forward, target.hitbox, exact, budget);
+    return shotLands(target.ent, g_pLocalPlayer->v_Eye, forward, target.hitbox, exact, budget, target.compensation);
 }
 
-static bool HitscanResolve(AimbotTarget_t &t)
+static bool hitscanResolve(aim_target &t)
 {
     CachedEntity *ent = t.ent;
     if (!ent)
@@ -439,19 +648,18 @@ static bool HitscanResolve(AimbotTarget_t &t)
             if (hb >= available)
                 continue;
             Vector point;
-            if (!hitboxShot(ent, hb, exact && hb == hitbox_t::head, budget, point))
+            if (!hitboxShot(ent, hb, exact && hb == hitbox_t::head, budget, t.compensation, point))
                 continue;
             t.hitbox       = hb;
             t.aim_position = point;
             t.visible      = true;
-            t.predict_tick = tickcount;
             t.fov          = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, point);
             return true;
         }
         return false;
     }
 
-    const Vector point = PredictEntity(t);
+    const Vector point = predictEntity(t);
     Vector direction   = point - g_pLocalPlayer->v_Eye;
     if (direction.NormalizeInPlace() < 1.0f || !entityShotLands(ent, g_pLocalPlayer->v_Eye, direction))
         return false;
@@ -460,187 +668,78 @@ static bool HitscanResolve(AimbotTarget_t &t)
     return true;
 }
 
-void spectatorUpdate()
-{
-    switch (*specmode)
-    {
-    // Always on
-    default:
-    case 0:
-        break;
-        // Disable if being spectated in first person
-    case 1:
-    {
-        if (g_pLocalPlayer->spectator_state == g_pLocalPlayer->FIRSTPERSON)
-        {
-            enable   = *specenable;
-            slow_aim = *specslow;
-            fov      = *specfov;
-        }
-        break;
-    }
-        // Disable if being spectated
-    case 2:
-    {
-        if (g_pLocalPlayer->spectator_state != g_pLocalPlayer->NONE)
-        {
-            enable   = *specenable;
-            slow_aim = *specslow;
-            fov      = *specfov;
-        }
-    };
-    }
-}
-
 #define GET_MIDDLE(c1, c2) (corners[c1] + corners[c2]) / 2.0f
 
-// Get all the valid aim positions
-std::vector<Vector> getValidHitpoints(CachedEntity *ent, int hitbox)
+static std::vector<Vector> hitpointsForBox(CachedEntity *ent, int hb)
 {
-    // Recorded vischeckable points
     std::vector<Vector> hitpoints;
-    auto hb = ent->hitboxes.GetHitbox(hitbox);
-    if (!hb || !hb->bbox)
+    auto box = ent->hitboxes.GetHitbox(hb);
+    if (!box || !box->bbox)
+        return hitpoints;
+    if (box->bbox->bone < 0 || box->bbox->bone >= (int) ent->hitboxes.bones.size())
+        return hitpoints;
+
+    auto transform = ent->hitboxes.GetBones()[box->bbox->bone];
+    QAngle rotation;
+    Vector origin;
+    MatrixAngles(transform, rotation, origin);
+
+    Vector corners[8];
+    GenerateBoxVertices(origin, rotation, box->bbox->bbmin, box->bbox->bbmax, corners);
+
+    const float shrink_size = isHitboxMedium(hb) ? 6.0f : 3.0f;
+    for (int i = 0; i < 8; ++i)
+        corners[i] += (corners[7 - i] - corners[i]) / shrink_size;
+
+    const Vector line_positions[12] = { GET_MIDDLE(0, 1), GET_MIDDLE(0, 2), GET_MIDDLE(1, 3), GET_MIDDLE(2, 3), GET_MIDDLE(7, 6), GET_MIDDLE(7, 5), GET_MIDDLE(6, 4), GET_MIDDLE(5, 4), GET_MIDDLE(0, 4), GET_MIDDLE(1, 5), GET_MIDDLE(2, 6), GET_MIDDLE(3, 7) };
+
+    std::vector<Vector> positions;
+    positions.reserve(20);
+    positions.insert(positions.end(), corners, &corners[8]);
+    positions.insert(positions.end(), line_positions, &line_positions[12]);
+
+    for (int i = 0; i < 20; ++i)
+    {
+        trace_t trace;
+        if (IsEntityVectorVisible(ent, positions[i], true, MASK_SHOT_HULL, &trace, true) && trace.hitbox == hb)
+            hitpoints.push_back(positions[i]);
+    }
+    return hitpoints;
+}
+
+static std::vector<Vector> getValidHitpoints(CachedEntity *ent, int hb)
+{
+    std::vector<Vector> hitpoints;
+    auto box = ent->hitboxes.GetHitbox(hb);
+    if (!box || !box->bbox)
         return hitpoints;
 
     trace_t trace;
+    if (IsEntityVectorVisible(ent, box->center, true, MASK_SHOT_HULL, &trace, true) && trace.hitbox == hb)
+        hitpoints.push_back(box->center);
 
-    if (IsEntityVectorVisible(ent, hb->center, true, MASK_SHOT_HULL, &trace, true))
-    {
-        if (trace.hitbox == hitbox)
-            hitpoints.push_back(hb->center);
-    }
-    // Multipoint
-    auto bboxmin = hb->bbox->bbmin;
-    auto bboxmax = hb->bbox->bbmax;
+    auto body = hitpointsForBox(ent, hb);
+    hitpoints.insert(hitpoints.end(), body.begin(), body.end());
 
-    if (hb->bbox->bone < 0 || hb->bbox->bone >= (int) ent->hitboxes.bones.size())
-        return hitpoints;
-    auto transform = ent->hitboxes.GetBones()[hb->bbox->bone];
-    QAngle rotation;
-    Vector origin;
-
-    MatrixAngles(transform, rotation, origin);
-
-    Vector corners[8];
-    GenerateBoxVertices(origin, rotation, bboxmin, bboxmax, corners);
-
-    float shrink_size = 1;
-
-    if (!isHitboxMedium(hitbox)) // hitbox should be chosen based on size.
-        shrink_size = 3;
-    else
-        shrink_size = 6;
-
-    // Shrink positions by moving towards opposing corner
-    for (int i = 0; i < 8; ++i)
-        corners[i] += (corners[7 - i] - corners[i]) / shrink_size;
-
-    // Generate middle points on line segments
-    // Define cleans up code
-
-    const Vector line_positions[12] = { GET_MIDDLE(0, 1), GET_MIDDLE(0, 2), GET_MIDDLE(1, 3), GET_MIDDLE(2, 3), GET_MIDDLE(7, 6), GET_MIDDLE(7, 5), GET_MIDDLE(6, 4), GET_MIDDLE(5, 4), GET_MIDDLE(0, 4), GET_MIDDLE(1, 5), GET_MIDDLE(2, 6), GET_MIDDLE(3, 7) };
-
-    // Create combined vector
-    std::vector<Vector> positions;
-
-    positions.reserve(20);
-    positions.insert(positions.end(), corners, &corners[8]);
-    positions.insert(positions.end(), line_positions, &line_positions[12]);
-
-    for (int i = 0; i < 20; ++i)
-    {
-        trace_t trace;
-
-        if (IsEntityVectorVisible(ent, positions[i], true, MASK_SHOT_HULL, &trace, true))
-        {
-            if (trace.hitbox == hitbox)
-                hitpoints.push_back(positions[i]);
-        }
-    }
     if (*vischeck_hitboxes)
     {
         if (*vischeck_hitboxes == 1 && playerlist::AccessData(ent).state != playerlist::k_EState::RAGE)
-        {
             return hitpoints;
-        }
         int i                 = 0;
         const uint8_t max_box = ent->hitboxes.GetNumHitboxes();
-        while (hitpoints.empty() && i < max_box) // Prevents returning empty at all costs. Loops through every hitbox
+        while (hitpoints.empty() && i < max_box)
         {
-            if (hitbox == i)
-            {
-                ++i;
-                continue;
-            }
-            hitpoints = getHitpointsVischeck(ent, i);
+            if (hb != i)
+                hitpoints = hitpointsForBox(ent, i);
             ++i;
         }
     }
-
     return hitpoints;
 }
-std::vector<Vector> getHitpointsVischeck(CachedEntity *ent, int hitbox)
+
+static std::optional<Vector> getBestHitpoint(CachedEntity *ent, int hb)
 {
-    std::vector<Vector> hitpoints;
-    auto hb = ent->hitboxes.GetHitbox(hitbox);
-    if (!hb || !hb->bbox)
-        return hitpoints;
-    auto bboxmin = hb->bbox->bbmin;
-    auto bboxmax = hb->bbox->bbmax;
-
-    if (hb->bbox->bone < 0 || hb->bbox->bone >= (int) ent->hitboxes.bones.size())
-        return hitpoints;
-    auto transform = ent->hitboxes.GetBones()[hb->bbox->bone];
-    QAngle rotation;
-    Vector origin;
-
-    MatrixAngles(transform, rotation, origin);
-
-    Vector corners[8];
-    GenerateBoxVertices(origin, rotation, bboxmin, bboxmax, corners);
-
-    float shrink_size = 1;
-
-    if (!isHitboxMedium(hitbox)) // hitbox should be chosen based on size.
-        shrink_size = 3;
-    else
-        shrink_size = 6;
-
-    // Shrink positions by moving towards opposing corner
-    for (int i = 0; i < 8; ++i)
-        corners[i] += (corners[7 - i] - corners[i]) / shrink_size;
-
-    // Generate middle points on line segments
-    // Define cleans up code
-
-    const Vector line_positions[12] = { GET_MIDDLE(0, 1), GET_MIDDLE(0, 2), GET_MIDDLE(1, 3), GET_MIDDLE(2, 3), GET_MIDDLE(7, 6), GET_MIDDLE(7, 5), GET_MIDDLE(6, 4), GET_MIDDLE(5, 4), GET_MIDDLE(0, 4), GET_MIDDLE(1, 5), GET_MIDDLE(2, 6), GET_MIDDLE(3, 7) };
-
-    // Create combined vector
-    std::vector<Vector> positions;
-
-    positions.reserve(20);
-    positions.insert(positions.end(), corners, &corners[8]);
-    positions.insert(positions.end(), line_positions, &line_positions[12]);
-
-    for (int i = 0; i < 20; ++i)
-    {
-        trace_t trace;
-
-        if (IsEntityVectorVisible(ent, positions[i], true, MASK_SHOT_HULL, &trace, true))
-        {
-            if (trace.hitbox == hitbox)
-                hitpoints.push_back(positions[i]);
-        }
-    }
-
-    return hitpoints;
-}
-// Get the best point to aim at for a given hitbox
-std::optional<Vector> getBestHitpoint(CachedEntity *ent, int hitbox)
-{
-    auto positions = getValidHitpoints(ent, hitbox);
-
+    auto positions = getValidHitpoints(ent, hb);
     std::optional<Vector> best_pos = std::nullopt;
     float max_score                = FLT_MAX;
     for (auto const &position : positions)
@@ -652,929 +751,599 @@ std::optional<Vector> getBestHitpoint(CachedEntity *ent, int hitbox)
             max_score = score;
         }
     }
-
     return best_pos;
 }
 
-// Reduce Backtrack lag by checking if the ticks hitboxes are within a reasonable FOV range
-bool validateTickFOV(tf2::backtrack::BacktrackData &tick)
+static bool validateTickFOV(tf2::backtrack::BacktrackData &tick)
 {
-    if (fov)
-    {
-        bool valid_fov = false;
-        for (auto &hitbox : tick.hitboxes)
-        {
-            float score = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, hitbox.center);
-            // Check if the FOV is within a 2.0f threshhold
-            if (score < fov + 2.0f)
-            {
-                valid_fov = true;
-                break;
-            }
-        }
-        return valid_fov;
-    }
-    return true;
-}
-
-void doAutoZoom(bool target_found)
-{
-    bool isIdle = target_found ? false : hacks::shared::followbot::isIdle();
-    auto nearest = hacks::tf2::NavBot::getNearestPlayerDistance();
-
-    // Keep track of our zoom time
-    static Timer zoomTime{};
-
-    if (g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFMinigun) && (target_found || (*rev_distance && nearest.second <= *rev_distance)))
-    {
-        if (target_found)
-            zoomTime.update();
-        if (!g_pLocalPlayer->bRevved || !g_pLocalPlayer->bRevving)
-            current_user_cmd->buttons |= IN_ATTACK2;
-    }
-    // Minigun spun up handler
-    else if (auto_spin_up && g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFMinigun))
-    {
-        if (target_found)
-            zoomTime.update();
-        if (isIdle || !zoomTime.check(3000))
-            current_user_cmd->buttons |= IN_ATTACK2;
-        return;
-    }
-
-    if (auto_zoom && g_pLocalPlayer->holding_sniper_rifle && (target_found || isIdle || nearest.second < *zoom_distance))
-    {
-        if (target_found)
-            zoomTime.update();
-        if (not g_pLocalPlayer->bZoomed)
-            current_user_cmd->buttons |= IN_ATTACK2;
-    }
-    else if (!target_found && nearest.second >= *zoom_distance)
-    {
-        // Auto-Unzoom
-        if (auto_unzoom)
-            if (g_pLocalPlayer->holding_sniper_rifle && g_pLocalPlayer->bZoomed && zoomTime.check(3000))
-                current_user_cmd->buttons |= IN_ATTACK2;
-    }
-}
-
-// Current Entity
-AimbotTarget_t target_last;
-bool aimed_this_tick      = false;
-Vector viewangles_this_tick(0.0f);
-
-// If slow aimbot allows autoshoot
-bool slow_can_shoot = false;
-bool projectileAimbotRequired;
-
-// This array will store calculated projectile/hitscan predictions
-// for current frame, to avoid performing them again
-
-// The main "loop" of the aimbot.
-static void CreateMove()
-{
-    enable          = *normal_enable;
-    slow_aim        = *normal_slow_aim;
-    fov             = *normal_fov;
-    aimed_this_tick = false;
-
-    bool aimkey_status = UpdateAimkey();
-
-    if (*specmode != 0)
-        spectatorUpdate();
-    if (!enable)
-    {
-        target_last.valid = false;
-        return;
-    }
-    else if (!LOCAL_E->m_bAlivePlayer() || !g_pLocalPlayer->entity)
-    {
-        target_last.valid = false;
-        return;
-    }
-    else if (!aimkey_status || !ShouldAim())
-    {
-        target_last.valid = false;
-        return;
-    }
-    // Unless we're using slow aim, we do not want to aim while reloading
-    if (*only_can_shoot && !slow_aim && !CanShoot())
-    {
-        target_last.valid = false;
-        return;
-    }
-
-    doAutoZoom(false);
-    if (hacks::tf2::antianticheat::enabled)
-        fov = std::min(fov > 0.0f ? fov : FLT_MAX, 10.0f);
-    bool should_backtrack    = hacks::tf2::backtrack::backtrackEnabled();
-    int get_weapon_mode      = g_pLocalPlayer->weapon_mode;
-    projectile_mode          = false;
-    projectileAimbotRequired = false;
-    bool should_zoom         = *auto_zoom;
-    switch (get_weapon_mode)
-    {
-    case weapon_hitscan:
-    {
-        if (should_backtrack)
-            updateShouldBacktrack();
-        target_last = RetrieveBestTarget(aimkey_status);
-
-        if (target_last.valid)
-        {
-            Aim(target_last);
-            if (should_zoom)
-                doAutoZoom(true);
-            int weapon_case = LOCAL_W->m_iClassID();
-            if (!hitscanSpecialCases(target_last, weapon_case))
-                DoAutoshoot(target_last);
-        }
-        break;
-    }
-    case weapon_melee:
-    {
-        if (should_backtrack)
-            updateShouldBacktrack();
-        target_last = RetrieveBestTarget(aimkey_status);
-        if (target_last.valid)
-        {
-            Aim(target_last);
-            DoAutoshoot(target_last);
-        }
-        break;
-    }
-    case weapon_projectile:
-    case weapon_throwable:
-    {
-        if (projectile_aimbot)
-        {
-            projectileAimbotRequired = true;
-            projectile_mode          = GetProjectileData(g_pLocalPlayer->weapon(), cur_proj_speed, cur_proj_grav, cur_proj_start_vel);
-            if (!projectile_mode)
-            {
-                target_last.valid = false;
-                return;
-            }
-            if (proj_speed)
-                cur_proj_speed = *proj_speed;
-            if (proj_gravity)
-                cur_proj_grav = *proj_gravity;
-            if (proj_start_vel)
-                cur_proj_start_vel = *proj_start_vel;
-            target_last = RetrieveBestTarget(aimkey_status);
-            if (target_last.valid)
-            {
-                int weapon_case = g_pLocalPlayer->weapon()->m_iClassID();
-                if (projectileSpecialCases(target_last, weapon_case))
-                {
-                    Aim(target_last);
-                    DoAutoshoot(target_last);
-                }
-            }
-        }
-        break;
-    }
-    }
-}
-
-bool projectileSpecialCases(AimbotTarget_t target_entity, int weapon_case)
-{
-
-    if (weapon_case == CL_CLASS(CTFCompoundBow))
-    {
-        bool release = false;
-        if (autoshoot)
-            current_user_cmd->buttons |= IN_ATTACK;
-        // Grab time when charge began
-        float begincharge = CE_FLOAT(g_pLocalPlayer->weapon(), netvar.flChargeBeginTime);
-        float charge      = g_GlobalVars->curtime - begincharge;
-        if (!begincharge)
-            charge = 0.0f;
-        int damage        = std::floor(50.0f + 70.0f * fminf(1.0f, charge));
-        int charge_damage = std::floor(50.0f + 70.0f * fminf(1.0f, charge)) * 3.0f;
-        if (HasCondition<TFCond_Slowed>(LOCAL_E) && (autoshoot || !(current_user_cmd->buttons & IN_ATTACK)) && (!wait_for_charge || (charge >= 1.0f || damage >= target_entity.ent->m_iHealth() || charge_damage >= target_entity.ent->m_iHealth())))
-            release = true;
-        return release;
-    }
-    if (weapon_case == CL_CLASS(CTFCannon))
-    {
-        bool release = false;
-        if (autoshoot)
-            current_user_cmd->buttons |= IN_ATTACK;
-        float detonate_time = CE_FLOAT(LOCAL_W, netvar.flDetonateTime);
-        // Currently charging up
-        if (detonate_time > g_GlobalVars->curtime)
-        {
-            if (wait_for_charge)
-            {
-                // Shoot when a straight shot would result in only 100ms left on fuse upon target hit
-                float best_charge = PredictEntity(target_entity).DistTo(g_pLocalPlayer->v_Eye) / cur_proj_speed + 0.1;
-                if (detonate_time - g_GlobalVars->curtime <= best_charge)
-                    release = true;
-            }
-            else
-                release = true;
-        }
-        return release;
-    }
-    if (weapon_case == CL_CLASS(CTFPipebombLauncher))
-    {
-        float chargebegin = CE_FLOAT(LOCAL_W, netvar.flChargeBeginTime);
-        float chargetime  = g_GlobalVars->curtime - chargebegin;
-
-        DoAutoshoot();
-        bool currently_charging_pipe = false;
-
-        // Grenade started charging
-        if (chargetime < 6.0f && chargetime && chargebegin)
-            currently_charging_pipe = true;
-
-        // Grenade was released
-        if (!(current_user_cmd->buttons & IN_ATTACK) && currently_charging_pipe)
-        {
-            currently_charging_pipe = false;
-            Aim(target_entity);
-            return false;
-        }
+    if (!fov)
         return true;
-    }
-    return true;
-}
-int tapfire_delay = 0;
-bool hitscanSpecialCases(AimbotTarget_t target_entity, int weapon_case)
-{
-    if (weapon_case == CL_CLASS(CTFMinigun))
-    {
-        if (!minigun_tapfire)
-            DoAutoshoot(target_entity);
-        else
-        {
-            // New target: restart the burst delay instead of inheriting a stale count.
-            const int tapfire_ent_idx = target_entity.ent ? target_entity.ent->m_IDX : -1;
-            static int tapfire_ent    = -2;
-            if (tapfire_ent_idx != tapfire_ent)
-            {
-                tapfire_ent   = tapfire_ent_idx;
-                tapfire_delay = 0;
-            }
-            // Used to keep track of what tick we're in right now
-            tapfire_delay++;
-
-            // This is the exact delay needed to hit
-            if (17 <= tapfire_delay || target_entity.ent->m_flDistance() <= 1250.0f)
-            {
-                DoAutoshoot(target_entity);
-                tapfire_delay = 0;
-            }
+    for (auto &hb : tick.hitboxes)
+        if (GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, hb.center) < fov + 2.0f)
             return true;
-        }
-        return true;
-    }
     return false;
 }
-static void CreateMoveWarp()
+
+static Vector staticAimPoint(CachedEntity *ent, int hb)
 {
-    CreateMove();
+    switch (ent->m_Type())
+    {
+    case ENTITY_BUILDING:
+        return GetBuildingPosition(ent);
+    case ENTITY_NPC:
+    {
+        auto *box = ent->hitboxes.GetHitbox(std::max(0, ent->hitboxes.GetNumHitboxes() / 2 - 1));
+        return box ? box->center : ent->m_vecOrigin();
+    }
+    default:
+    {
+        auto *box = ent->hitboxes.GetHitbox(hb);
+        return box ? box->center : ent->m_vecOrigin();
+    }
+    }
 }
 
-#if ENABLE_VISUALS
-bool MouseMoving()
+Vector predictEntity(aim_target &target)
 {
-    if ((g_GlobalVars->curtime - last_mouse_check) < 0.02)
+    Vector &result            = target.aim_position;
+    const short int curr_type = target.ent->m_Type();
+
+    switch (curr_type)
     {
-        SDL_GetMouseState(&PreviousX, &PreviousY);
-    }
-    else
+    case ENTITY_PLAYER:
     {
-        SDL_GetMouseState(&CurrentX, &CurrentY);
-        last_mouse_check = g_GlobalVars->curtime;
-    }
-
-    if (PreviousX != CurrentX || PreviousY != CurrentY)
-        stop_moving_time = g_GlobalVars->curtime + 0.5;
-
-    if (g_GlobalVars->curtime <= stop_moving_time)
-        return true;
-    else
-        return false;
-}
-#endif
-
-// The first check to see if the player should aim in the first place
-bool ShouldAim()
-{
-    // Checks should be in order: cheap -> expensive
-
-    // Check for +use
-    if (current_user_cmd->buttons & IN_USE)
-        return false;
-    else if (hacks::tf2::autorocketjump::isRunning())
-        return false;
-    // Check if using action slot item
-    else if (g_pLocalPlayer->using_action_slot_item)
-        return false;
-    // Using a forbidden weapon?
-    else if (!g_pLocalPlayer->weapon() || g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFKnife) || CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) == 237 || CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) == 265)
-        return false;
-
-    // Carrying A building?
-    else if (CE_BYTE(g_pLocalPlayer->entity, netvar.m_bCarryingObject))
-        return false;
-    // Deadringer out?
-    else if (CE_BYTE(g_pLocalPlayer->entity, netvar.m_bFeignDeathReady))
-        return false;
-    else if (g_pLocalPlayer->holding_sapper)
-        return false;
-    // Is bonked?
-    else if (HasCondition<TFCond_Bonked>(g_pLocalPlayer->entity))
-        return false;
-    // Is taunting?
-    else if (HasCondition<TFCond_Taunting>(g_pLocalPlayer->entity))
-        return false;
-    // Is cloaked
-    else if (IsPlayerInvisible(g_pLocalPlayer->entity))
-        return false;
-    else if (LOCAL_W->m_iClassID() == CL_CLASS(CTFMinigun) && CE_INT(LOCAL_E, netvar.m_iAmmo + 4) == 0)
-        return false;
-#if ENABLE_VISUALS
-    if (assistance_only && !MouseMoving())
-        return false;
-#endif
-
-    return true;
-}
-
-// Function to find a suitable target
-AimbotTarget_t RetrieveBestTarget(bool aimkey_state)
-{
-    // If we have a previously chosen target, target lock is on, and the aimkey
-    // is allowed, then attempt to keep the previous target
-
-    if (target_lock && target_last.valid && aimkey_state)
-    {
-        AimbotTarget_t target = GetTarget(target_last.ent);
-        if (shouldBacktrack(target_last.ent))
+        if (extrapolate)
+            result = SimpleLatencyPrediction(target.ent, target.hitbox);
+        else if (!*multipoint)
         {
-            auto good_ticks_tmp = hacks::tf2::backtrack::getGoodTicks(target.ent);
-            if (good_ticks_tmp)
-            {
-                auto good_ticks = *good_ticks_tmp;
-                if (backtrackLastTickOnly)
-                {
-                    good_ticks.clear();
-                    good_ticks.push_back(good_ticks_tmp->back());
-                }
-                for (auto &bt_tick : good_ticks)
-                {
-                    if (!validateTickFOV(bt_tick))
-                        continue;
-                    hacks::tf2::backtrack::MoveToTick(bt_tick);
-                    target = GetTarget(target.ent); // get target for the tick
-                    if (target.valid)
-                        return target;
-                    // Restore if bad target
-                    hacks::tf2::backtrack::RestoreEntity(target.ent->m_IDX);
-                }
-            }
-
-            // Check if previous target is still good
-            else if (!shouldbacktrack_cache && target.valid)
-            {
-                // If it is then return it again
-                return target;
-            }
-        }
-        else if (target.valid)
-        {
-            // Not backtracking: keep aiming at the locked target.
-            return target;
-        }
-    }
-
-    float target_highest_score, scr = 0.0f;
-    AimbotTarget_t target_best;
-    target_highest_score                                        = -256;
-    std::optional<hacks::tf2::backtrack::BacktrackData> bt_tick = std::nullopt;
-    for (auto const &ent : entity_cache::valid_ents)
-    {
-        // Check for null and dormant
-        // Check whether the current ent is good enough to target
-        AimbotTarget_t target;
-        // NB: must be per-entity, not static: a stale tick from a previous entity
-        // would otherwise be applied to the winner via MoveToTick below.
-        std::optional<hacks::tf2::backtrack::BacktrackData> temp_bt_tick = std::nullopt;
-        if (shouldBacktrack(ent))
-        {
-            auto good_ticks_tmp = tf2::backtrack::getGoodTicks(ent);
-            if (good_ticks_tmp)
-            {
-                auto good_ticks = *good_ticks_tmp;
-                if (backtrackLastTickOnly)
-                {
-                    good_ticks.clear();
-                    good_ticks.push_back(good_ticks_tmp->back());
-                }
-                for (auto &bt_tick : good_ticks)
-                {
-                    if (!validateTickFOV(bt_tick))
-                        continue;
-                    hacks::tf2::backtrack::MoveToTick(bt_tick);
-                    target = GetTarget(ent);
-                    if (target.valid)
-                    {
-                        temp_bt_tick = bt_tick;
-                        break;
-                    }
-                    hacks::tf2::backtrack::RestoreEntity(ent->m_IDX);
-                }
-            }
+            auto *box = target.ent->hitboxes.GetHitbox(target.hitbox);
+            result    = box ? box->center : target.ent->m_vecOrigin();
         }
         else
         {
-            target = GetTarget(ent);
-        }
-        if (target.valid) // Melee mode straight up won't swing if the target is too far away. No need to prioritize based on distance. Just use whatever the user chooses.
-        {
-            switch ((int) priority_mode)
+            std::optional<Vector> best_pos = getBestHitpoint(target.ent, target.hitbox);
+            if (best_pos)
+                result = *best_pos;
+            else
             {
-            case 0: // Smart Priority
-            {
-                scr = GetScoreForEntity(ent);
-                break;
-            }
-            case 1: // Fov Priority
-            {
-                scr = 360.0f - target.fov;
-                break;
-            }
-            case 2:
-            {
-                scr = 4096.0f - target.aim_position.DistTo(g_pLocalPlayer->v_Eye);
-                break;
-            }
-            case 3: // Health Priority (Lowest)
-            {
-                scr = 450.0f - ent->m_iHealth();
-                break;
-            }
-            case 4: // Distance Priority (Furthest Away)
-            {
-                scr = target.aim_position.DistTo(g_pLocalPlayer->v_Eye);
-                break;
-            }
-            case 5: // Health Priority (Highest)
-            {
-                scr = ent->m_iHealth() * 4;
-                break;
-            }
-            case 6: // Fast
-            {
-
-                return target;
-            }
-            default:
-                break;
-            }
-            // Crossbow logic
-            if (!ent->m_bEnemy() && ent->m_Type() == ENTITY_PLAYER && CE_GOOD(LOCAL_W) && LOCAL_W->m_iClassID() == CL_CLASS(CTFCrossbow))
-            {
-                scr = ((ent->m_iMaxHealth() - ent->m_iHealth()) / ent->m_iMaxHealth()) * (*priority_mode == 2 ? 16384.0f : 2000.0f);
-            }
-            if (prefer_medics && ent->m_bEnemy() && ent->m_Type() == ENTITY_PLAYER && CE_INT(ent, netvar.iClass) == tf_medic)
-                scr += 40.0f;
-            // Compare the top score to our current ents score
-            if (scr > target_highest_score)
-            {
-                target_highest_score = scr;
-                target_best   = target;
-                bt_tick              = temp_bt_tick;
+                auto *box = target.ent->hitboxes.GetHitbox(target.hitbox);
+                result    = box ? box->center : target.ent->m_vecOrigin();
             }
         }
-
-        // Restore tick
-        if (shouldBacktrack(ent))
-            hacks::tf2::backtrack::RestoreEntity(ent->m_IDX);
+        break;
     }
-    if (target_best.valid && bt_tick)
-        hacks::tf2::backtrack::MoveToTick(*bt_tick);
-    return target_best;
+    case ENTITY_BUILDING:
+    case ENTITY_NPC:
+        result = staticAimPoint(target.ent, target.hitbox);
+        break;
+    default:
+        result = target.ent->m_vecOrigin();
+        break;
+    }
+    result += target.compensation;
+    target.fov          = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, result);
+    target.aim_position = result;
+    return result;
 }
 
-// Get the target information from a entity, valid is set to false replacing the bool return value
-AimbotTarget_t GetTarget(CachedEntity *entity)
+static void addAimPoint(std::vector<projsolve::AimPoint> &points, const Vector &offset, bool ground_only, float tolerance)
 {
-    PROF_SECTION(PT_aimbot_targetstatecheck);
-    AimbotTarget_t t;
-    t.ent = entity;
-    const int current_type = entity->m_Type();
-    bool is_player         = false;
+    for (auto const &existing : points)
+        if (existing.offset.DistToSqr(offset) < 1.0f)
+            return;
+    projsolve::AimPoint ap;
+    ap.offset      = offset;
+    ap.ground_only = ground_only;
+    ap.tolerance   = tolerance;
+    points.push_back(ap);
+}
 
+static void buildProjectileAimPoints(CachedEntity *ent, int hb, std::vector<projsolve::AimPoint> &points)
+{
+    points.clear();
+    const Vector origin  = re::C_BaseEntity::GetAbsOrigin(RAW_ENT(ent));
+    const float body_tol = proj_model.hull + PROJ_POINT_MARGIN;
+    const int count      = ent->hitboxes.GetNumHitboxes();
+
+    auto push_box = [&](int box_id)
+    {
+        if (box_id < 0 || box_id >= count)
+            return;
+        auto *box = ent->hitboxes.GetHitbox(box_id);
+        if (!box || !box->bbox)
+            return;
+        addAimPoint(points, box->center - origin, false, body_tol);
+    };
+
+    if (*proj_splash && CE_GOOD(LOCAL_W) && wantsSplash(LOCAL_W->m_iClassID()))
+        addAimPoint(points, Vector(0.0f, 0.0f, 0.0f), true, proj_model.hull + PROJ_SPLASH_MARGIN);
+
+    push_box(hb);
+    push_box(hitbox_t::spine_1);
+    if (*multipoint || *vischeck_hitboxes)
+    {
+        push_box(hitbox_t::spine_2);
+        push_box(hitbox_t::pelvis);
+        push_box(hitbox_t::head);
+    }
+    if (points.empty())
+        addAimPoint(points, Vector(0.0f, 0.0f, 0.0f), false, body_tol);
+}
+
+static bool projectileResolve(aim_target &t, bool want_trail, projsolve::Solution *out_solution)
+{
+    CachedEntity *ent = t.ent;
+    if (!ent || !proj_model.valid)
+        return false;
+
+    const float delay = projsolve::latencyDelay();
+    projsolve::Solution sol;
+    bool ok = false;
+
+    if (ent->m_Type() == ENTITY_PLAYER && *proj_solver)
+    {
+        std::vector<projsolve::AimPoint> points;
+        buildProjectileAimPoints(ent, t.hitbox, points);
+        const bool grounded = isGrounded(ent);
+        std::vector<projsolve::AimPoint> usable;
+        usable.reserve(points.size());
+        for (auto const &ap : points)
+            if (!ap.ground_only || grounded)
+                usable.push_back(ap);
+        if (usable.empty())
+            return false;
+        ok = projsolve::solveMoving(proj_model, ent, usable, delay, *proj_max_time, *proj_strafe, want_trail, sol);
+    }
+    else
+        ok = projsolve::solveStatic(proj_model, ent, staticAimPoint(ent, t.hitbox), entityVelocity(ent), delay, proj_model.hull + PROJ_POINT_MARGIN, want_trail, sol);
+
+    if (!ok)
+        return false;
+
+    t.aim_position = sol.point;
+    t.launch_view  = sol.launch.view;
+    t.has_launch   = true;
+    t.lead         = sol.lead;
+    t.visible      = true;
+    t.fov          = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, sol.point);
+    if (out_solution)
+        *out_solution = std::move(sol);
+    return true;
+}
+
+static bool waitForChargeBlocks(CachedEntity *entity)
+{
+    float cdmg  = CE_FLOAT(LOCAL_W, netvar.flChargedDamage) * 3.0f;
+    float maxhs = 450.0f;
+    if (CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) == 230 || HasCondition<TFCond_Jarated>(entity))
+    {
+        cdmg  = int(CE_FLOAT(LOCAL_W, netvar.flChargedDamage) * 1.35f);
+        maxhs = 203.0f;
+    }
+    bool maxCharge = cdmg >= maxhs;
+    if (IsPlayerInvisible(entity))
+        cdmg = (cdmg * 0.80f) - 1.0f;
+    else if (HasCondition<TFCond_UberBulletResist>(entity))
+        cdmg = (cdmg * 0.25f) - 1.0f;
+    else if (HasCondition<TFCond_SmallBulletResist>(entity))
+        cdmg = (cdmg * 0.90f) - 1.0f;
+
+    float hsdmg = 150.0f;
+    if (CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) == 230)
+        hsdmg = int(50.0f * 1.35f);
+
+    int health = entity->m_iHealth();
+    return !(health <= hsdmg || health <= cdmg || !g_pLocalPlayer->bZoomed || (maxCharge && health > maxhs));
+}
+
+static bool resolveHitboxVischeck(CachedEntity *entity, aim_target &t)
+{
+    if (!*vischeck_hitboxes || *multipoint || GetWeaponMode() == weapon_hitscan)
+        return true;
+    if (*vischeck_hitboxes == 1 && playerlist::AccessData(entity).state != playerlist::k_EState::RAGE)
+        return true;
+    if (projectile_required)
+        return true;
+
+    auto *preferred_box = entity->hitboxes.GetHitbox(t.hitbox);
+    if (preferred_box && IsEntityVectorVisible(entity, preferred_box->center, true, MASK_SHOT_HULL, nullptr, true))
+        return true;
+
+    const int max_box = entity->hitboxes.GetNumHitboxes();
+    int best_box      = -1;
+    float best_fov    = FLT_MAX;
+    for (int i = 0; i < max_box; ++i)
+    {
+        if (i == t.hitbox)
+            continue;
+        auto *box_i = entity->hitboxes.GetHitbox(i);
+        if (!box_i)
+            continue;
+        if (!IsEntityVectorVisible(entity, box_i->center, true, MASK_SHOT_HULL, nullptr, true))
+            continue;
+        const float score = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, box_i->center);
+        if (score < best_fov)
+        {
+            best_fov = score;
+            best_box = i;
+        }
+    }
+    if (best_box < 0)
+        return false;
+    t.hitbox = best_box;
+    return true;
+}
+
+static bool passesTargetFilters(CachedEntity *entity)
+{
+    const int current_type = entity->m_Type();
 
     switch (current_type)
     {
-
-    case (ENTITY_PLAYER):
+    case ENTITY_PLAYER:
     {
-        // Local player check
-        if (entity == LOCAL_E)
-            return t;
-        // Dead
-        else if (!entity->m_bAlivePlayer())
-            return t;
-        // Teammates
-        else if (!playerTeamCheck(entity))
-            return t;
-        else if (!player_tools::shouldTarget(entity))
-            return t;
-        // Invulnerable players, ex: uber, bonk
-        else if (IsPlayerInvulnerable(entity))
-            return t;
-        // Distance
-        is_player             = true;
-        float targeting_range = EffectiveTargetingRange();
-        if (entity->m_flDistance() - 40 > targeting_range) // m_flDistance includes the collision box. You have to subtract it (Should be the same for every model)
-            return t;
+        if (entity == LOCAL_E || !entity->m_bAlivePlayer())
+            return false;
+        if (!playerTeamCheck(entity) || !player_tools::shouldTarget(entity) || IsPlayerInvulnerable(entity))
+            return false;
+        if (entity->m_flDistance() - 40.0f > effectiveTargetingRange())
+            return false;
+        if (rageonly && playerlist::AccessData(entity).state != playerlist::k_EState::RAGE)
+            return false;
+        if (wait_for_charge && g_pLocalPlayer->holding_sniper_rifle && waitForChargeBlocks(entity))
+            return false;
 
-        // Rage only check
-        if (rageonly)
-        {
-            if (playerlist::AccessData(entity).state != playerlist::k_EState::RAGE)
-            {
-                return t;
-            }
-        }
-
-        // Wait for charge
-        if (wait_for_charge && g_pLocalPlayer->holding_sniper_rifle)
-        {
-            float cdmg  = CE_FLOAT(LOCAL_W, netvar.flChargedDamage) * 3;
-            float maxhs = 450.0f;
-            if (CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) == 230 || HasCondition<TFCond_Jarated>(entity))
-            {
-                cdmg  = int(CE_FLOAT(LOCAL_W, netvar.flChargedDamage) * 1.35f);
-                maxhs = 203.0f;
-            }
-            bool maxCharge = cdmg >= maxhs;
-
-            // Darwins damage correction, Darwins protects against 15% of
-            // damage
-            //                if (HasDarwins(entity))
-            //                    cdmg = (cdmg * .85) - 1;
-            // Vaccinator damage correction, Vac charge protects against 75%
-            // of damage
-            if (IsPlayerInvisible(entity))
-                cdmg = (cdmg * .80) - 1;
-
-            else if (HasCondition<TFCond_UberBulletResist>(entity))
-            {
-                cdmg = (cdmg * .25) - 1;
-                // Passive bullet resist protects against 10% of damage
-            }
-            else if (HasCondition<TFCond_SmallBulletResist>(entity))
-            {
-                cdmg = (cdmg * .90) - 1;
-            }
-            // Invis damage correction, Invis spies get protection from 10%
-            // of damage
-
-            // Check if player will die from headshot or if target has more
-            // than 450 health and sniper has max chage
-            float hsdmg = 150.0f;
-            if (CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) == 230)
-                hsdmg = int(50.0f * 1.35f);
-
-            int health = entity->m_iHealth();
-            if (!(health <= hsdmg || health <= cdmg || !g_pLocalPlayer->bZoomed || (maxCharge && health > maxhs)))
-            {
-                return t;
-            }
-        }
-
-        // Some global checks
-
-        // cloaked/deadringed players
         if (ignore_cloak || ignore_deadringer)
         {
             if (IsPlayerInvisible(entity))
             {
-                // Item id for deadringer is 59 as of time of creation
                 if (HasWeapon(entity, 59))
                 {
                     if (ignore_deadringer)
-                        return t;
+                        return false;
                 }
-                else
-                {
-                    if (ignore_cloak && !(HasCondition<TFCond_OnFire>(entity)) && !(HasCondition<TFCond_CloakFlicker>(entity)))
-                        return t;
-                }
+                else if (ignore_cloak && !HasCondition<TFCond_OnFire>(entity) && !HasCondition<TFCond_CloakFlicker>(entity))
+                    return false;
             }
         }
-        // Vaccinator
         if (ignore_vaccinator && IsPlayerResistantToCurrentWeapon(entity))
-            return t;
-
-        t.hitbox = BestHitbox(entity);
-        // ngl i would love to avoid nesting this many ifs by using a goto but i have morals.
-        if (*vischeck_hitboxes && !*multipoint && is_player && GetWeaponMode() != weapon_hitscan)
-        {
-            if (!(*vischeck_hitboxes == 1 && playerlist::AccessData(entity).state != playerlist::k_EState::RAGE || (projectileAimbotRequired && 0.01f < cur_proj_grav)))
-            {
-                int i = 0;
-                trace_t first_tracer;
-
-                auto *preferred_box = entity->hitboxes.GetHitbox(t.hitbox);
-                if (!preferred_box || !IsEntityVectorVisible(entity, preferred_box->center, true, MASK_SHOT_HULL, &first_tracer, true))
-                {
-                    const uint8_t max_box = entity->hitboxes.GetNumHitboxes();
-                    bool found            = false;
-                    while (i < max_box) // Prevents returning empty at all costs. Loops through every hitbox
-                    {
-                        if (i == t.hitbox)
-                        {
-                            ++i;
-                            continue;
-                        }
-                        auto *box_i = entity->hitboxes.GetHitbox(i);
-                        if (!box_i)
-                        {
-                            ++i;
-                            continue;
-                        }
-                        trace_t test_trace;
-
-                        Vector centered_hitbox = box_i->center;
-
-                        if (IsEntityVectorVisible(entity, centered_hitbox, true, MASK_SHOT_HULL, &test_trace, true))
-                        {
-                            t.hitbox = i;
-                            found = true;
-                        }
-                        ++i;
-                    }
-                    if (!found)
-                        return t; // It looped through every hitbox and found nothing. It isn't visible.
-                }
-            }
-        }
-        t.valid = true;
-        break;
+            return false;
+        return true;
     }
-        // Check for buildings
-    case (ENTITY_BUILDING):
+    case ENTITY_BUILDING:
     {
-        // Enabled check
-        if (!(buildings_other || buildings_sentry))
-            return t;
-        // Teammates, Even with friendly fire enabled, buildings can NOT be
-        // damaged
-        else if (!entity->m_bEnemy())
-            return t;
-        // Distance
-        if (entity->m_flDistance() - 40 > EffectiveTargetingRange())
-            return t;
-
-        // Building type
+        if (!(buildings_other || buildings_sentry) || !entity->m_bEnemy())
+            return false;
+        if (entity->m_flDistance() - 40.0f > effectiveTargetingRange())
+            return false;
         if (!(buildings_other && buildings_sentry))
         {
-            // Check if target is a sentrygun
             if (entity->m_iClassID() == CL_CLASS(CObjectSentrygun))
             {
                 if (!buildings_sentry)
-                    return t;
-                // Other
+                    return false;
             }
-            else
-            {
-                if (!buildings_other)
-                    return t;
-            }
+            else if (!buildings_other)
+                return false;
         }
-        t.valid = true;
-        break;
+        return true;
     }
-    case (ENTITY_NPC):
+    case ENTITY_NPC:
     {
-        // NPCs (Skeletons, Merasmus, etc)
-
-        // NPC targeting is disabled
-        if (!npcs)
-            return t;
-
-        // Cannot shoot this
-        else if (entity->m_iTeam() == LOCAL_E->m_iTeam())
-            return t;
-
-        // Distance
-        float targeting_range = EffectiveTargetingRange();
-
-        if (entity->m_flDistance() - 40 > targeting_range)
-            return t;
-
-        t.valid = true;
-        break;
+        if (!npcs || entity->m_iTeam() == LOCAL_E->m_iTeam())
+            return false;
+        if (entity->m_flDistance() - 40.0f > effectiveTargetingRange())
+            return false;
+        return true;
     }
     default:
         break;
     }
-    // Check for stickybombs
+
     if (entity->m_iClassID() == CL_CLASS(CTFGrenadePipebombProjectile))
     {
-        // Enabled
-        if (!stickybot)
-            return t;
-
-        // Only hitscan weapons can break stickys so check for them.
-        else if (!(GetWeaponMode() == weapon_hitscan || GetWeaponMode() == weapon_melee))
-            return t;
-
-        // Distance
-        float targeting_range = EffectiveTargetingRange();
-        if (entity->m_flDistance() > targeting_range)
-            return t;
-
-        // Teammates, Even with friendly fire enabled, stickys can NOT be
-        // destroied
-        if (!entity->m_bEnemy())
-            return t;
-
-        // Check if target is a pipe bomb
+        if (!stickybot || !(GetWeaponMode() == weapon_hitscan || GetWeaponMode() == weapon_melee))
+            return false;
+        if (entity->m_flDistance() > effectiveTargetingRange() || !entity->m_bEnemy())
+            return false;
         if (CE_INT(entity, netvar.iPipeType) != 1)
-            return t;
-
-        // Moving Sticky?
+            return false;
         Vector velocity;
         velocity::EstimateAbsVelocity(RAW_ENT(entity), velocity);
         if (!velocity.IsZero())
-            return t;
-
-        t.valid = true;
+            return false;
+        return true;
     }
+    return false;
+}
 
-    if (t.valid)
+static float cheapFov(CachedEntity *entity, int hb)
+{
+    Vector point;
+    if (entity->m_Type() == ENTITY_PLAYER)
     {
-        if (GetWeaponMode() == weapon_hitscan)
-        {
-            if (!HitscanResolve(t))
-            {
-                t.valid = false;
-                return t;
-            }
-        }
-        else
-        {
-        Vector is_it_good = PredictEntity(t);
-        if (!projectileAimbotRequired)
-        {
-            if (!IsEntityVectorVisible(entity, is_it_good, true, MASK_SHOT_HULL, nullptr, true))
-            {
-                t.valid = false;
-                return t;
-            }
-        }
-
-        Vector angles = GetAimAtAngles(g_pLocalPlayer->v_Eye, is_it_good, LOCAL_E);
-
-        if (projectileAimbotRequired) // unfortunately you have to check this twice, otherwise you'd have to run GetAimAtAngles far too early
-        {
-            const Vector &orig   = getShootPos(angles);
-            const bool grav_comp = (0.01f < cur_proj_grav);
-            if (grav_comp)
-            {
-                const QAngle &angl = VectorToQAngle(angles);
-                Vector end_targ    = is_it_good;
-                Vector fwd, right, up;
-                AngleVectors3(angl, &fwd, &right, &up);
-                // I have no clue why this is 200.0f, No where in the SDK explains this.
-                // It appears to work though
-                Vector vel = 0.9f * ((fwd * cur_proj_speed) + (up * 200.0f));
-                fwd.z      = 0.0f;
-                fwd.NormalizeInPlace();
-                float alongvel = std::sqrt(vel.x * vel.x + vel.y * vel.y);
-                fwd *= alongvel;
-                const float gravity  = cur_proj_grav * g_ICvar->FindVar("sv_gravity")->GetFloat() * -1.0f;
-                const float maxTime  = 2.5f;
-                const float timeStep = 0.01f;
-                Vector curr_pos      = orig;
-                trace_t ptr_trace;
-                Vector last_pos                 = orig;
-                const IClientEntity *rawest_ent = RAW_ENT(entity);
-                for (float tm = 0.0f; tm < maxTime; tm += timeStep, last_pos = curr_pos)
-                {
-                    curr_pos.x = orig.x + fwd.x * tm;
-                    curr_pos.y = orig.y + fwd.y * tm;
-                    curr_pos.z = orig.z + vel.z * tm + 0.5f * gravity * tm * tm;
-                    if (!didProjectileHit(last_pos, curr_pos, entity, projectileHitboxSize(LOCAL_W->m_iClassID()), true, &ptr_trace) || (IClientEntity *) ptr_trace.m_pEnt == rawest_ent)
-                    {
-                        break;
-                    }
-                }
-                if (!didProjectileHit(end_targ, ptr_trace.endpos, entity, projectileHitboxSize(LOCAL_W->m_iClassID()), true, &ptr_trace))
-                {
-                    t.valid = false;
-                    return t;
-                }
-                Vector ent_check = entity->m_vecOrigin();
-                if (!didProjectileHit(last_pos, ent_check, entity, projectileHitboxSize(LOCAL_W->m_iClassID()), false))
-                {
-                    t.valid = false;
-                    return t;
-                }
-            }
-            else if (!didProjectileHit(orig, is_it_good, entity, projectileHitboxSize(LOCAL_W->m_iClassID()), grav_comp))
-            {
-                t.valid = false;
-                return t;
-            }
-        }
-        }
-        if (fov > 0 && t.fov > fov)
-            t.valid = false;
+        auto *box = entity->hitboxes.GetHitbox(hb);
+        point     = box ? box->center : entity->m_vecOrigin();
     }
+    else
+        point = staticAimPoint(entity, hb);
+    return GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, point);
+}
+
+aim_target getTarget(CachedEntity *entity)
+{
+    PROF_SECTION(PT_aimbot_targetstatecheck);
+    aim_target t;
+    t.ent          = entity;
+    t.compensation = aimCompensation(entity);
+
+    if (!passesTargetFilters(entity))
+        return t;
+
+    if (entity->m_Type() == ENTITY_PLAYER)
+    {
+        t.hitbox = bestHitbox(entity);
+        if (!resolveHitboxVischeck(entity, t))
+            return t;
+    }
+    t.valid = true;
+
+    if (projectile_required)
+    {
+        if (!projectileResolve(t, false, nullptr))
+        {
+            t.valid = false;
+            return t;
+        }
+    }
+    else if (GetWeaponMode() == weapon_hitscan)
+    {
+        if (!hitscanResolve(t))
+        {
+            t.valid = false;
+            return t;
+        }
+    }
+    else
+    {
+        const Vector point = predictEntity(t);
+        if (!IsEntityVectorVisible(entity, point, true, MASK_SHOT_HULL, nullptr, true))
+        {
+            t.valid = false;
+            return t;
+        }
+        t.visible = true;
+    }
+
+    if (fov > 0.0f && t.fov > fov)
+        t.valid = false;
     return t;
 }
 
-float secant_x(float in)
+static float scoreTarget(CachedEntity *ent, const aim_target &target)
 {
-    return 1.0f / (cos(in));
-}
-float csc_x(float in)
-{
-    return 1.0f / (sin(in));
+    float scr = 0.0f;
+    switch ((int) priority_mode)
+    {
+    case 0:
+        scr = GetScoreForEntity(ent);
+        break;
+    case 1:
+        scr = 360.0f - target.fov;
+        break;
+    case 2:
+        scr = 4096.0f - target.aim_position.DistTo(g_pLocalPlayer->v_Eye);
+        break;
+    case 3:
+        scr = 450.0f - ent->m_iHealth();
+        break;
+    case 4:
+        scr = target.aim_position.DistTo(g_pLocalPlayer->v_Eye);
+        break;
+    case 5:
+        scr = ent->m_iHealth() * 4.0f;
+        break;
+    default:
+        break;
+    }
+    if (!ent->m_bEnemy() && ent->m_Type() == ENTITY_PLAYER && CE_GOOD(LOCAL_W) && LOCAL_W->m_iClassID() == CL_CLASS(CTFCrossbow))
+        scr = ((ent->m_iMaxHealth() - ent->m_iHealth()) / (float) ent->m_iMaxHealth()) * (*priority_mode == 2 ? 16384.0f : 2000.0f);
+    if (prefer_medics && ent->m_bEnemy() && ent->m_Type() == ENTITY_PLAYER && CE_INT(ent, netvar.iClass) == tf_medic)
+        scr += 40.0f;
+    return scr;
 }
 
-bool Aim(AimbotTarget_t target)
+static bool backtrackBest(CachedEntity *ent, aim_target &out, std::optional<tf2::backtrack::BacktrackData> &chosen)
+{
+    auto good_ticks_tmp = tf2::backtrack::getGoodTicks(ent);
+    if (!good_ticks_tmp)
+        return false;
+
+    auto good_ticks = *good_ticks_tmp;
+    if (backtrack_last_tick_only)
+    {
+        good_ticks.clear();
+        good_ticks.push_back(good_ticks_tmp->back());
+    }
+
+    bool found     = false;
+    float best_fov = FLT_MAX;
+    for (auto &bt_tick : good_ticks)
+    {
+        if (!validateTickFOV(bt_tick))
+            continue;
+        hacks::tf2::backtrack::MoveToTick(bt_tick);
+        aim_target candidate = getTarget(ent);
+        if (candidate.valid && candidate.fov < best_fov)
+        {
+            best_fov = candidate.fov;
+            out      = candidate;
+            chosen   = bt_tick;
+            found    = true;
+        }
+        hacks::tf2::backtrack::RestoreEntity(ent->m_IDX);
+    }
+    return found;
+}
+
+static bool resolveCandidate(CachedEntity *ent, aim_target &out, std::optional<tf2::backtrack::BacktrackData> &tick)
+{
+    if (shouldBacktrack(ent))
+        return backtrackBest(ent, out, tick);
+    out = getTarget(ent);
+    return out.valid;
+}
+
+aim_target retrieveBestTarget(bool aimkey_state)
+{
+    if (target_lock && target_last.valid && aimkey_state && CE_GOOD(target_last.ent))
+    {
+        aim_target locked;
+        std::optional<tf2::backtrack::BacktrackData> tick = std::nullopt;
+        if (resolveCandidate(target_last.ent, locked, tick))
+        {
+            if (tick)
+                hacks::tf2::backtrack::MoveToTick(*tick);
+            return locked;
+        }
+    }
+
+    struct scan_entry
+    {
+        CachedEntity *ent;
+        float cheap_score;
+    };
+
+    std::vector<scan_entry> scan;
+    scan.reserve(entity_cache::valid_ents.size());
+    const float fov_gate = fov > 0.0f ? fov + FOV_PREGATE_MARGIN : 0.0f;
+
+    for (auto const &ent : entity_cache::valid_ents)
+    {
+        if (CE_BAD(ent) || !passesTargetFilters(ent))
+            continue;
+        const int hb         = ent->m_Type() == ENTITY_PLAYER ? bestHitbox(ent) : -1;
+        const float cheap_fv = cheapFov(ent, hb);
+        if (fov_gate > 0.0f && cheap_fv > fov_gate && !shouldBacktrack(ent))
+            continue;
+        aim_target probe;
+        probe.ent          = ent;
+        probe.hitbox       = hb;
+        probe.fov          = cheap_fv;
+        probe.aim_position = ent->m_Type() == ENTITY_PLAYER ? ent->m_vecOrigin() : staticAimPoint(ent, hb);
+        scan.push_back({ ent, scoreTarget(ent, probe) });
+    }
+
+    std::stable_sort(scan.begin(), scan.end(), [](const scan_entry &a, const scan_entry &b) { return a.cheap_score > b.cheap_score; });
+
+    int budget = projectile_required ? std::max(1, (int) *proj_budget) : SCAN_BUDGET_HITSCAN;
+
+    float best_score = -FLT_MAX;
+    aim_target best;
+    std::optional<tf2::backtrack::BacktrackData> best_tick = std::nullopt;
+
+    for (auto const &entry : scan)
+    {
+        if (budget <= 0)
+            break;
+        --budget;
+
+        aim_target target;
+        std::optional<tf2::backtrack::BacktrackData> temp_tick = std::nullopt;
+        if (!resolveCandidate(entry.ent, target, temp_tick))
+            continue;
+
+        if (*priority_mode == 6)
+        {
+            if (temp_tick)
+                hacks::tf2::backtrack::MoveToTick(*temp_tick);
+            return target;
+        }
+
+        const float scr = scoreTarget(entry.ent, target);
+        target.score    = scr;
+        if (scr > best_score)
+        {
+            best_score = scr;
+            best       = target;
+            best_tick  = temp_tick;
+        }
+    }
+
+    if (best.valid && best_tick)
+        hacks::tf2::backtrack::MoveToTick(*best_tick);
+    return best;
+}
+
+bool aim(aim_target target)
 {
     if (*miss_chance > 0 && UniformRandomInt(0, 99) < *miss_chance)
         return true;
 
-    // Get angles from eye to target
-    Vector angles = GetAimAtAngles(g_pLocalPlayer->v_Eye, target.aim_position, LOCAL_E);
-    // Slow aim
+    Vector angles;
+    if (target.has_launch)
+    {
+        angles = target.launch_view;
+        if (netvar.vecPunchAngle && CE_GOOD(LOCAL_E))
+            angles -= CE_VECTOR(LOCAL_E, netvar.vecPunchAngle);
+        fClampAngle(angles);
+    }
+    else
+        angles = GetAimAtAngles(g_pLocalPlayer->v_Eye, target.aim_position, LOCAL_E);
+
     if (slow_aim)
-        DoSlowAim(angles);
+        doSlowAim(angles);
 
 #if ENABLE_VISUALS
     if (target.ent->m_Type() == ENTITY_PLAYER)
         hacks::shared::esp::SetEntityColor(target.ent, colors::target);
 #endif
-    // Set angles
     current_user_cmd->viewangles = angles;
 
     if (silent && !slow_aim)
         g_pLocalPlayer->bUseSilentAngles = true;
     if (!shouldBacktrack(target.ent))
         if (auto tick = lagcomp::tickFor(target.ent))
-            current_user_cmd->tick_count = *tick;
-    aimed_this_tick      = true;
-    viewangles_this_tick = angles;
-    // Finish function
+            lagcomp::stamp(*tick);
+    aimed_this_tick = true;
     return true;
 }
 
-// A function to check whether player can autoshoot
-bool begancharge = false;
-int begansticky  = 0;
-void DoAutoshoot(AimbotTarget_t target)
+static bool begancharge = false;
+static int begansticky  = 0;
+
+void doAutoshoot(aim_target target)
 {
-    // Enable check
     if (!autoshoot)
         return;
-    else if (IsPlayerDisguised(g_pLocalPlayer->entity) && !autoshoot_disguised)
+    if (IsPlayerDisguised(g_pLocalPlayer->entity) && !autoshoot_disguised)
         return;
-    // Handle Huntsman/Loose cannon
-    else if (g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFCompoundBow) || g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFCannon))
+
+    if (g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFCompoundBow) || g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFCannon))
     {
-        if (!only_can_shoot)
+        if (!only_can_shoot && !begancharge)
         {
-            if (!begancharge)
-            {
-                current_user_cmd->buttons |= IN_ATTACK;
-                begancharge = true;
-                return;
-            }
+            current_user_cmd->buttons |= IN_ATTACK;
+            begancharge = true;
+            return;
         }
         begancharge = false;
         current_user_cmd->buttons &= ~IN_ATTACK;
         hacks::shared::antiaim::SetSafeSpace(5);
         return;
     }
-    else
-        begancharge = false;
+    begancharge = false;
+
     if (g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFPipebombLauncher))
     {
         float chargebegin = CE_FLOAT(LOCAL_W, netvar.flChargeBeginTime);
         float chargetime  = g_GlobalVars->curtime - chargebegin;
-
-        // Release Sticky if > chargetime, 3.85 is the max second chargetime,
-        // but we also need to consider the release time supplied by the user
         if ((chargetime >= 3.85f * *sticky_autoshoot) && begansticky > 3)
         {
             current_user_cmd->buttons &= ~IN_ATTACK;
             hacks::shared::antiaim::SetSafeSpace(5);
             begansticky = 0;
         }
-        // Else just keep charging
         else
         {
             current_user_cmd->buttons |= IN_ATTACK;
@@ -1582,12 +1351,9 @@ void DoAutoshoot(AimbotTarget_t target)
         }
         return;
     }
-    else
-        begansticky = 0;
+    begansticky = 0;
+
     bool attack = true;
-
-    // Rifle check
-
     if (g_pLocalPlayer->clazz == tf_class::tf_sniper)
     {
         if (g_pLocalPlayer->holding_sniper_rifle)
@@ -1606,316 +1372,193 @@ void DoAutoshoot(AimbotTarget_t target)
             }
         }
     }
-
-    // Ambassador check
-
     else if (IsAmbassador(g_pLocalPlayer->weapon()))
     {
-        // Check if ambasador can headshot
         if (!AmbassadorCanHeadshot() && (wait_for_charge || wait_for_headshot))
             attack = false;
     }
-
     else if (slow_aim && !slow_can_shoot)
         attack = false;
-
-    // Dont autoshoot without anything in clip
     else if (CE_INT(g_pLocalPlayer->weapon(), netvar.m_iClip1) == 0)
         attack = false;
 
-    if (attack && g_pLocalPlayer->weapon_mode == weapon_hitscan && target.valid && !BulletRayOnHitbox(target))
+    if (attack && g_pLocalPlayer->weapon_mode == weapon_hitscan && target.valid && !bulletRayOnHitbox(target))
         attack = false;
 
     if (attack)
     {
-        // TO DO: Sending both reload and attack will activate the hitmans heatmaker ability
-        // Don't activate it only on first kill (or somehow activate it before a shot)
-        current_user_cmd->buttons |= IN_ATTACK | (*autoreload && CarryingHeatmaker() ? IN_RELOAD : 0);
+        current_user_cmd->buttons |= IN_ATTACK | (*autoreload && carryingHeatmaker() ? IN_RELOAD : 0);
         if (target.valid)
-        {
-            auto hitbox = target.hitbox;
-            hitrate::AimbotShot(target.ent->m_IDX, hitbox != head);
-        }
+            hitrate::AimbotShot(target.ent->m_IDX, target.hitbox != head);
         *bSendPackets = true;
     }
     if (LOCAL_W->m_iClassID() == CL_CLASS(CTFLaserPointer))
         current_user_cmd->buttons |= IN_ATTACK2;
 }
 
-// Grab a vector for a specific ent
-Vector PredictEntity(AimbotTarget_t& target)
+static bool projectileSpecialCases(aim_target target_entity, int weapon_case)
 {
-    // Pull out predicted data
-    Vector &result            = target.aim_position;
-    const short int curr_type = target.ent->m_Type();
-
-    // Players
-
-    // If using projectiles, predict a vector
-    switch (curr_type)
+    if (weapon_case == CL_CLASS(CTFCompoundBow))
     {
-    case ENTITY_PLAYER:
-    {
-        if (projectileAimbotRequired)
-        {
-            std::pair<Vector, Vector> tmp_result;
-            // Use prediction engine if user settings allow
-            if (engine_projpred)
-                tmp_result = ProjectilePrediction_Engine(target.ent, target.hitbox, cur_proj_speed, cur_proj_grav, PlayerGravityMod(target.ent), cur_proj_start_vel);
-            else
-                tmp_result = ProjectilePrediction(target.ent, target.hitbox, cur_proj_speed, cur_proj_grav, PlayerGravityMod(target.ent), cur_proj_start_vel);
-
-            // Don't use the intial velocity compensated one in vischecks
-            result = tmp_result.second;
-        }
-        else
-        {
-            // If using extrapolation, then predict a vector
-            if (extrapolate)
-                result = SimpleLatencyPrediction(target.ent, target.hitbox);
-            // else just grab strait from the hitbox
-            else
-            {
-                // Allow multipoint logic to run
-                if (!*multipoint)
-                {
-                    auto *box = target.ent->hitboxes.GetHitbox(target.hitbox);
-                    result    = box ? box->center : target.ent->m_vecOrigin();
-                    break;
-                }
-
-                std::optional<Vector> best_pos = getBestHitpoint(target.ent, target.hitbox);
-                if (best_pos)
-                    result = *best_pos;
-                else
-                {
-                    auto *box = target.ent->hitboxes.GetHitbox(target.hitbox);
-                    result    = box ? box->center : target.ent->m_vecOrigin();
-                }
-            }
-        }
-        break;
-    }
-        // Buildings
-    case ENTITY_BUILDING:
-    {
-        if (cur_proj_grav != 0)
-        {
-            std::pair<Vector, Vector> temp_result = BuildingPrediction(target.ent, GetBuildingPosition(target.ent), cur_proj_speed, cur_proj_grav, cur_proj_start_vel);
-            result                                = temp_result.second;
-        }
-        else
-            result = GetBuildingPosition(target.ent);
-        break;
-    }
-        // NPCs (Skeletons, merasmus, etc)
-    case ENTITY_NPC:
-    {
-        {
-            auto *box = target.ent->hitboxes.GetHitbox(std::max(0, target.ent->hitboxes.GetNumHitboxes() / 2 - 1));
-            result    = box ? box->center : target.ent->m_vecOrigin();
-        }
-        break;
-    }
-
-        // Other
-    default:
-    {
-        result = target.ent->m_vecOrigin();
-        break;
-    }
-    }
-    target.predict_tick = tickcount;
-    target.fov          = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, result);
-    target.aim_position = result;
-    // Return the found vector
-    return result;
-}
-int notVisibleHitbox(CachedEntity *target, int preferred)
-{
-    if (target->hitboxes.VisibilityCheck(preferred))
-        return preferred;
-    // Else attempt to find any hitbox at all
-    else
-        return hitbox_t::spine_1;
-}
-int autoHitbox(CachedEntity *target)
-{
-
-    int preferred     = 3;
-    int target_health = target->m_iHealth(); // This was used way too many times. Due to how pointers work (defrencing)+the compiler already dealing with tons of AIDS global variables it likely derefrenced it every time it was called.
-    int ci            = LOCAL_W->m_iClassID();
-
-    const bool wait_hs_sniper = wait_for_headshot && g_pLocalPlayer->holding_sniper_rifle && g_pLocalPlayer->bZoomed && CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) != 230;
-    if (CanHeadshot() || wait_hs_sniper)
-    {
-        float cdmg = CE_FLOAT(LOCAL_W, netvar.flChargedDamage);
-        float bdmg = 50;
-        // Vaccinator damage correction, protects against 20% of damage
-        if (CarryingHeatmaker())
-        {
-            bdmg = (bdmg * .80) - 1;
-            cdmg = (cdmg * .80) - 1;
-        }
-        // Vaccinator damage correction, protects against 75% of damage
-        if (HasCondition<TFCond_UberBulletResist>(target))
-        {
-            bdmg = (bdmg * .25) - 1;
-            cdmg = (cdmg * .25) - 1;
-        }
-        // Passive bullet resist protects against 10% of damage
-        else if (HasCondition<TFCond_SmallBulletResist>(target))
-        {
-            bdmg = (bdmg * .90) - 1;
-            cdmg = (cdmg * .90) - 1;
-        }
-        // Invis damage correction, Invis spies get protection from 10%
-        // of damage
-        else if (IsPlayerInvisible(target)) // You can't be invisible and under the effects of the vacc
-        {
-            bdmg = (bdmg * .80) - 1;
-            cdmg = (cdmg * .80) - 1;
-        }
-        // If can headshot and if bodyshot kill from charge damage, or
-        // if crit boosted and they have 150 health, or if player isnt
-        // zoomed, or if the enemy has less than 40, due to darwins, and
-        // only if they have less than 150 health will it try to
-        // bodyshot
-        if (std::floor(cdmg) >= target_health || IsPlayerCritBoosted(g_pLocalPlayer->entity) || (target_health <= std::floor(bdmg) && target_health <= 150))
-        {
-            // We dont need to hit the head as a bodyshot will kill
-            preferred = hitbox_t::spine_1;
-            return preferred;
-        }
-
-        return hitbox_t::head;
-    }
-
-    // Hunstman
-    else if (ci == CL_CLASS(CTFCompoundBow))
-    {
+        bool release = false;
+        if (autoshoot)
+            current_user_cmd->buttons |= IN_ATTACK;
         float begincharge = CE_FLOAT(g_pLocalPlayer->weapon(), netvar.flChargeBeginTime);
-        float charge      = g_GlobalVars->curtime - begincharge;
+        float charge      = begincharge ? g_GlobalVars->curtime - begincharge : 0.0f;
         int damage        = std::floor(50.0f + 70.0f * fminf(1.0f, charge));
-        if (damage >= target_health)
-            return hitbox_t::spine_1;
-        else
-            return hitbox_t::head;
+        int charge_damage = std::floor(50.0f + 70.0f * fminf(1.0f, charge)) * 3.0f;
+        bool charge_ready = (*bow_autoshoot > 0.0f && charge >= *bow_autoshoot) || !wait_for_charge || charge >= 1.0f || damage >= target_entity.ent->m_iHealth() || charge_damage >= target_entity.ent->m_iHealth();
+        if (HasCondition<TFCond_Slowed>(LOCAL_E) && (autoshoot || !(current_user_cmd->buttons & IN_ATTACK)) && charge_ready)
+            release = true;
+        return release;
     }
-
-    // Ambassador
-    else if (IsAmbassador(g_pLocalPlayer->weapon()))
+    if (weapon_case == CL_CLASS(CTFCannon))
     {
-
-        // 18 health is a good number to use as thats the usual minimum
-        // damage it can do with a bodyshot, but damage could
-        // potentially be higher
-
-        if (target_health <= 18 || IsPlayerCritBoosted(g_pLocalPlayer->entity) || target->m_flDistance() > 1200)
-            return hitbox_t::spine_1;
-        else if (AmbassadorCanHeadshot() || wait_for_headshot)
-            return hitbox_t::head;
-    }
-
-    // Rockets and stickies should aim at the foot if the target is on the ground
-    else if (ci == CL_CLASS(CTFPipebombLauncher) || is_rocket(ci))
-    {
-        bool ground = CE_INT(target, netvar.iFlags) & (1 << 0);
-        if (ground)
-            preferred = notVisibleHitbox(target, hitbox_t::foot_L); // Only time it is worth the penalty
-    }
-    return preferred;
-}
-
-// Function to find the closesnt hitbox to the crosshair for a given ent
-int ClosestHitbox(CachedEntity *target)
-{
-    // FIXME this will break multithreading if it will be ever implemented. When
-    // implementing it, these should be made non-static
-    int closest;
-    float closest_fov, fov = 0.0f;
-
-    closest     = -1;
-    closest_fov = 256;
-    for (int i = 0; i < target->hitboxes.GetNumHitboxes(); ++i)
-    {
-        auto *box = target->hitboxes.GetHitbox(i);
-        if (!box)
-            continue;
-        fov = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, box->center);
-        if (fov < closest_fov || closest == -1)
+        bool release = false;
+        if (autoshoot)
+            current_user_cmd->buttons |= IN_ATTACK;
+        float detonate_time = CE_FLOAT(LOCAL_W, netvar.flDetonateTime);
+        if (detonate_time > g_GlobalVars->curtime)
         {
-            closest     = i;
-            closest_fov = fov;
+            if (wait_for_charge)
+            {
+                const float flight      = target_entity.lead > 0.0f ? target_entity.lead : target_entity.aim_position.DistTo(g_pLocalPlayer->v_Eye) / std::max(1.0f, cur_proj_speed);
+                const float best_charge = flight + 0.1f;
+                if (detonate_time - g_GlobalVars->curtime <= best_charge)
+                    release = true;
+            }
+            else
+                release = true;
         }
+        return release;
     }
-    return closest;
+    if (weapon_case == CL_CLASS(CTFPipebombLauncher))
+    {
+        float chargebegin = CE_FLOAT(LOCAL_W, netvar.flChargeBeginTime);
+        float chargetime  = g_GlobalVars->curtime - chargebegin;
+        doAutoshoot();
+        bool currently_charging_pipe = chargetime < 6.0f && chargetime && chargebegin;
+        if (!(current_user_cmd->buttons & IN_ATTACK) && currently_charging_pipe)
+        {
+            aim(target_entity);
+            return false;
+        }
+        return true;
+    }
+    return true;
 }
 
-// A helper function to find a user angle that isnt directly on the target
-// angle, effectively slowing the aiming process
-void DoSlowAim(Vector &input_angle)
+static bool hitscanSpecialCases(aim_target target_entity, int weapon_case)
+{
+    if (weapon_case != CL_CLASS(CTFMinigun))
+        return false;
+    if (!minigun_tapfire)
+    {
+        doAutoshoot(target_entity);
+        return true;
+    }
+    const int tapfire_ent_idx = target_entity.ent ? target_entity.ent->m_IDX : -1;
+    static int tapfire_ent    = -2;
+    if (tapfire_ent_idx != tapfire_ent)
+    {
+        tapfire_ent   = tapfire_ent_idx;
+        tapfire_delay = 0;
+    }
+    tapfire_delay++;
+    if (17 <= tapfire_delay || target_entity.ent->m_flDistance() <= 1250.0f)
+    {
+        doAutoshoot(target_entity);
+        tapfire_delay = 0;
+    }
+    return true;
+}
+
+static void doAutoZoom(bool target_found)
+{
+    bool is_idle = target_found ? false : hacks::shared::followbot::isIdle();
+    auto nearest = hacks::tf2::NavBot::getNearestPlayerDistance();
+    static Timer zoom_time{};
+
+    if (g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFMinigun) && (target_found || (*rev_distance && nearest.second <= *rev_distance)))
+    {
+        if (target_found)
+            zoom_time.update();
+        if (!g_pLocalPlayer->bRevved || !g_pLocalPlayer->bRevving)
+            current_user_cmd->buttons |= IN_ATTACK2;
+    }
+    else if (auto_spin_up && g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFMinigun))
+    {
+        if (target_found)
+            zoom_time.update();
+        if (is_idle || !zoom_time.check(3000))
+            current_user_cmd->buttons |= IN_ATTACK2;
+        return;
+    }
+
+    if (auto_zoom && g_pLocalPlayer->holding_sniper_rifle && (target_found || is_idle || nearest.second < *zoom_distance))
+    {
+        if (target_found)
+            zoom_time.update();
+        if (!g_pLocalPlayer->bZoomed)
+            current_user_cmd->buttons |= IN_ATTACK2;
+    }
+    else if (!target_found && nearest.second >= *zoom_distance)
+    {
+        if (auto_unzoom && g_pLocalPlayer->holding_sniper_rifle && g_pLocalPlayer->bZoomed && zoom_time.check(3000))
+            current_user_cmd->buttons |= IN_ATTACK2;
+    }
+}
+
+void doSlowAim(Vector &input_angle)
 {
     auto viewangles = current_user_cmd->viewangles;
-    // input_angle is punch-compensated: interpolate in the same space.
     if (netvar.vecPunchAngle)
         viewangles -= CE_VECTOR(LOCAL_E, netvar.vecPunchAngle);
-    Vector slow_delta = { 0, 0, 0 };
+    Vector slow_delta = { 0.0f, 0.0f, 0.0f };
 
-    // Don't bother if we're already on target
     if (viewangles != input_angle)
     {
         slow_delta = input_angle - viewangles;
-
-        while (slow_delta.y > 180)
-            slow_delta.y -= 360;
-        while (slow_delta.y < -180)
-            slow_delta.y += 360;
+        while (slow_delta.y > 180.0f)
+            slow_delta.y -= 360.0f;
+        while (slow_delta.y < -180.0f)
+            slow_delta.y += 360.0f;
 
         Vector step = slow_delta / slow_aim;
         input_angle = viewangles + step;
         slow_delta -= step;
-
-        // Clamp as we changed angles
         fClampAngle(input_angle);
     }
     slow_can_shoot = std::abs(slow_delta.y) < 0.17f && std::abs(slow_delta.x) < 0.17f;
 }
 
-// A function that determins whether aimkey allows aiming
-bool UpdateAimkey()
+static bool updateAimkey()
 {
     static bool aimkey_flip       = false;
     static bool pressed_last_tick = false;
-    bool allow_aimkey             = true;
     static bool last_allow_aimkey = true;
+    bool allow_aimkey             = true;
 
-    // Check if aimkey is used
     if (aimkey && aimkey_mode)
     {
-        // Grab whether the aimkey is depressed
         bool key_down = aimkey.isKeyDown();
         switch ((int) aimkey_mode)
         {
-        case 1: // Only while key is depressed
-            if (!key_down)
-                allow_aimkey = false;
+        case 1:
+            allow_aimkey = key_down;
             break;
-        case 2: // Only while key is not depressed, enable
-            if (key_down)
-                allow_aimkey = false;
+        case 2:
+            allow_aimkey = !key_down;
             break;
-        case 3: // Aimkey acts like a toggle switch
+        case 3:
             if (!pressed_last_tick && key_down)
                 aimkey_flip = !aimkey_flip;
-            if (!aimkey_flip)
-                allow_aimkey = false;
+            allow_aimkey = aimkey_flip;
             break;
         default:
             break;
         }
         hacks::shared::keybinds::Report("Aimbot", aimkey, hacks::shared::keybinds::FromKeyMode(*aimkey_mode), allow_aimkey);
-        // Huntsman and Loose Cannon need special logic since we aim upon m1 being released
         if (!autoshoot && CE_GOOD(LOCAL_W) && (LOCAL_W->m_iClassID() == CL_CLASS(CTFCompoundBow) || LOCAL_W->m_iClassID() == CL_CLASS(CTFCannon)))
         {
             if (!allow_aimkey && last_allow_aimkey)
@@ -1930,94 +1573,332 @@ bool UpdateAimkey()
             last_allow_aimkey = allow_aimkey;
         pressed_last_tick = key_down;
     }
-    // Return whether the aimkey allows aiming
     return allow_aimkey;
 }
 
-// Used mostly by navbot to not accidentally look at path when aiming
+#if ENABLE_VISUALS
+static bool mouseMoving()
+{
+    if ((g_GlobalVars->curtime - last_mouse_check) < 0.02f)
+        SDL_GetMouseState(&prev_mouse_x, &prev_mouse_y);
+    else
+    {
+        SDL_GetMouseState(&cur_mouse_x, &cur_mouse_y);
+        last_mouse_check = g_GlobalVars->curtime;
+    }
+    if (prev_mouse_x != cur_mouse_x || prev_mouse_y != cur_mouse_y)
+        stop_moving_time = g_GlobalVars->curtime + 0.5f;
+    return g_GlobalVars->curtime <= stop_moving_time;
+}
+#endif
+
+static bool shouldAim()
+{
+    if (current_user_cmd->buttons & IN_USE)
+        return false;
+    if (hacks::tf2::autorocketjump::isRunning())
+        return false;
+    if (g_pLocalPlayer->using_action_slot_item)
+        return false;
+    if (!g_pLocalPlayer->weapon() || g_pLocalPlayer->weapon()->m_iClassID() == CL_CLASS(CTFKnife) || CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) == 237 || CE_INT(LOCAL_W, netvar.iItemDefinitionIndex) == 265)
+        return false;
+    if (CE_BYTE(g_pLocalPlayer->entity, netvar.m_bCarryingObject))
+        return false;
+    if (CE_BYTE(g_pLocalPlayer->entity, netvar.m_bFeignDeathReady))
+        return false;
+    if (g_pLocalPlayer->holding_sapper)
+        return false;
+    if (HasCondition<TFCond_Bonked>(g_pLocalPlayer->entity))
+        return false;
+    if (HasCondition<TFCond_Taunting>(g_pLocalPlayer->entity))
+        return false;
+    if (IsPlayerInvisible(g_pLocalPlayer->entity))
+        return false;
+    if (LOCAL_W->m_iClassID() == CL_CLASS(CTFMinigun) && CE_INT(LOCAL_E, netvar.m_iAmmo + 4) == 0)
+        return false;
+#if ENABLE_VISUALS
+    if (assistance_only && !mouseMoving())
+        return false;
+#endif
+    return true;
+}
+
+static void spectatorUpdate()
+{
+    switch (*specmode)
+    {
+    default:
+    case 0:
+        break;
+    case 1:
+        if (g_pLocalPlayer->spectator_state == g_pLocalPlayer->FIRSTPERSON)
+        {
+            enable   = *specenable;
+            slow_aim = *specslow;
+            fov      = *specfov;
+        }
+        break;
+    case 2:
+        if (g_pLocalPlayer->spectator_state != g_pLocalPlayer->NONE)
+        {
+            enable   = *specenable;
+            slow_aim = *specslow;
+            fov      = *specfov;
+        }
+        break;
+    }
+}
+
+#if ENABLE_VISUALS
+static void buildDrawState(const aim_target &target)
+{
+    draw_live = draw_state{};
+    if (!*aimbot_debug || !target.valid || CE_BAD(target.ent))
+        return;
+
+    draw_live.has_target    = true;
+    draw_live.aim_position  = target.aim_position;
+    draw_live.target_origin = target.ent->m_vecOrigin();
+    draw_live.target_color  = colors::EntityF(target.ent);
+    draw_live.stamp         = g_GlobalVars->curtime;
+
+    if (projectile_required && proj_model.valid)
+    {
+        aim_target copy = target;
+        projsolve::Solution sol;
+        if (projectileResolve(copy, true, &sol))
+            draw_live.arc = std::move(sol.projectile_path);
+    }
+}
+
+static void publishDrawState()
+{
+    std::lock_guard<std::mutex> lock(draw_mutex);
+    draw_snapshot = draw_live;
+}
+#endif
+
+static void createMoveInner()
+{
+    enable          = *normal_enable;
+    slow_aim        = *normal_slow_aim;
+    fov             = *normal_fov;
+    aimed_this_tick = false;
+
+    bool aimkey_status = updateAimkey();
+
+    if (*specmode != 0)
+        spectatorUpdate();
+
+    if (!enable || !LOCAL_E->m_bAlivePlayer() || !g_pLocalPlayer->entity || !aimkey_status || !shouldAim())
+    {
+        target_last.valid = false;
+        return;
+    }
+    if (*only_can_shoot && !slow_aim && !CanShoot())
+    {
+        target_last.valid = false;
+        return;
+    }
+
+    doAutoZoom(false);
+    if (hacks::tf2::antianticheat::enabled)
+        fov = std::min(fov > 0.0f ? fov : FLT_MAX, 10.0f);
+
+    bool should_bt      = hacks::tf2::backtrack::backtrackEnabled();
+    int weapon_mode     = g_pLocalPlayer->weapon_mode;
+    projectile_mode     = false;
+    projectile_required = false;
+    proj_model          = projsolve::Model{};
+
+    switch (weapon_mode)
+    {
+    case weapon_hitscan:
+    {
+        updateShouldBacktrack(should_bt);
+        target_last = retrieveBestTarget(aimkey_status);
+        if (target_last.valid)
+        {
+            aim(target_last);
+            if (*auto_zoom)
+                doAutoZoom(true);
+            int weapon_case = LOCAL_W->m_iClassID();
+            if (!hitscanSpecialCases(target_last, weapon_case))
+                doAutoshoot(target_last);
+        }
+        break;
+    }
+    case weapon_melee:
+    {
+        updateShouldBacktrack(should_bt);
+        target_last = retrieveBestTarget(aimkey_status);
+        if (target_last.valid)
+        {
+            aim(target_last);
+            doAutoshoot(target_last);
+        }
+        break;
+    }
+    case weapon_projectile:
+    case weapon_throwable:
+    {
+        if (!projectile_aimbot)
+            break;
+        projectile_required = true;
+        projectile_mode     = GetProjectileData(g_pLocalPlayer->weapon(), cur_proj_speed, cur_proj_grav, cur_proj_start_vel);
+        if (!projectile_mode || !projsolve::modelFor(g_pLocalPlayer->weapon(), proj_model))
+        {
+            projectile_required = false;
+            target_last.valid   = false;
+            return;
+        }
+        if (proj_speed)
+            cur_proj_speed = *proj_speed;
+        if (proj_gravity)
+            cur_proj_grav = *proj_gravity;
+        if (proj_start_vel)
+            cur_proj_start_vel = *proj_start_vel;
+        projsolve::applyOverrides(proj_model, *proj_speed, *proj_gravity, *proj_start_vel);
+
+        updateShouldBacktrack(should_bt);
+        target_last = retrieveBestTarget(aimkey_status);
+        if (target_last.valid)
+        {
+            int weapon_case = g_pLocalPlayer->weapon()->m_iClassID();
+            if (projectileSpecialCases(target_last, weapon_case))
+            {
+                aim(target_last);
+                doAutoshoot(target_last);
+            }
+        }
+        break;
+    }
+    }
+}
+
+static void createMove()
+{
+    createMoveInner();
+#if ENABLE_VISUALS
+    buildDrawState(target_last);
+    publishDrawState();
+#endif
+}
+
+static void createMoveWarp()
+{
+    createMove();
+}
+
 bool isAiming()
 {
     return aimed_this_tick;
 }
 
-// A function used by gui elements to determine the current target
 CachedEntity *CurrentTarget()
 {
     return target_last.valid ? target_last.ent : nullptr;
 }
 
-// Used for when you join and leave maps to reset aimbot vars
-void Reset()
+static void reset()
 {
-    target_last = {};
-    projectile_mode = false;
+    target_last         = {};
+    projectile_mode     = false;
+    projectile_required = false;
+    proj_model          = projsolve::Model{};
+#if ENABLE_VISUALS
+    draw_live = draw_state{};
+    {
+        std::lock_guard<std::mutex> lock(draw_mutex);
+        draw_snapshot = draw_state{};
+    }
+#endif
 }
 
 #if ENABLE_VISUALS
-static void DrawText()
+static void drawAimDebug()
 {
-    // Dont draw to screen when aimbot is disabled
+    draw_state snap;
+    {
+        std::lock_guard<std::mutex> lock(draw_mutex);
+        snap = draw_snapshot;
+    }
+    if (!snap.has_target)
+        return;
+    if (g_GlobalVars && g_GlobalVars->curtime - snap.stamp > DRAW_STALE_TIME)
+        return;
+
+    Vector screen, oscreen;
+    if (draw::WorldToScreen(snap.aim_position, screen))
+    {
+        draw::Rectangle(screen.x - 2, screen.y - 2, 4, 4, colors::white);
+        if (draw::WorldToScreen(snap.target_origin, oscreen))
+            draw::Line(oscreen.x, oscreen.y, screen.x - oscreen.x, screen.y - oscreen.y, snap.target_color, 0.5f);
+    }
+
+    Vector prev;
+    bool have_prev = false;
+    for (auto const &point : snap.arc)
+    {
+        Vector cur;
+        if (!draw::WorldToScreen(point, cur))
+        {
+            have_prev = false;
+            continue;
+        }
+        if (have_prev)
+            draw::Line(prev.x, prev.y, cur.x - prev.x, cur.y - prev.y, colors::yellow, 0.5f);
+        prev      = cur;
+        have_prev = true;
+    }
+}
+
+static void drawText()
+{
     if (!enable)
         return;
 
-    // Fov ring to represent when a target will be shot
-    if (fov_draw)
+    if (fov_draw && float(fov) > 0.0f && float(fov) < 180.0f)
     {
-        // It cant use fovs greater than 180, so we check for that
-        if (float(fov) > 0.0f && float(fov) < 180)
+        if (CE_GOOD(LOCAL_E) && LOCAL_E->m_bAlivePlayer())
         {
-            // Dont show ring while player is dead
-            if (CE_GOOD(LOCAL_E) && LOCAL_E->m_bAlivePlayer())
-            {
-                rgba_t color = colors::gui;
-                color.a      = float(fovcircle_opacity);
+            rgba_t color = colors::gui;
+            color.a      = float(fovcircle_opacity);
 
-                int width, height;
-                g_IEngine->GetScreenSize(width, height);
+            const int width  = draw::width;
+            const int height = draw::height;
+            if (width <= 0 || height <= 0)
+                return;
 
-                // Math
-                float mon_fov  = (float(width) / float(height) / (4.0f / 3.0f));
-                float fov_real = RAD2DEG(2 * atanf(mon_fov * tanf(DEG2RAD(draw::fov / 2))));
-                float radius   = tan(DEG2RAD(float(fov)) / 2) / tan(DEG2RAD(fov_real) / 2) * (width);
+            float mon_fov  = (float(width) / float(height) / (4.0f / 3.0f));
+            float fov_real = RAD2DEG(2 * atanf(mon_fov * tanf(DEG2RAD(draw::fov / 2))));
+            float radius   = tan(DEG2RAD(float(fov)) / 2) / tan(DEG2RAD(fov_real) / 2) * (width);
 
-                draw::Circle(width / 2, height / 2, radius, color, 1, 100);
-            }
+            draw::Circle(width / 2, height / 2, radius, color, 1, 100);
         }
     }
-    // Debug stuff
+
     if (!aimbot_debug)
         return;
-    const int max_clients = g_IEngine ? g_IEngine->GetMaxClients() : 0;
-    for (int i = 1; i <= max_clients; ++i)
-    {
-        CachedEntity *ent = ENTITY(i);
-        if (CE_BAD(ent) || ent->m_Type() != ENTITY_PLAYER)
-            continue;
-
-        Vector screen;
-        Vector oscreen;
-        if (draw::WorldToScreen(target_last.aim_position, screen) && draw::WorldToScreen(ent->m_vecOrigin(), oscreen))
-        {
-            draw::Rectangle(screen.x - 2, screen.y - 2, 4, 4, colors::white);
-            draw::Line(oscreen.x, oscreen.y, screen.x - oscreen.x, screen.y - oscreen.y, colors::EntityF(ent), 0.5f);
-        }
-    }
+    drawAimDebug();
 }
 #endif
-void rvarCallback(settings::VariableBase<float> &, float after)
+
+static void rvarCallback(settings::VariableBase<float> &, float after)
 {
     force_backtrack_aimbot = after >= 200.0f;
 }
+
 static InitRoutine EC(
     []()
     {
         hacks::tf2::backtrack::latency.installChangeCallback(rvarCallback);
-        EC::Register(EC::LevelInit, Reset, "INIT_Aimbot", EC::average);
-        EC::Register(EC::LevelShutdown, Reset, "RESET_Aimbot", EC::average);
-        EC::Register(EC::CreateMove, CreateMove, "CM_Aimbot", EC::late);
-        EC::Register(EC::CreateMoveWarp, CreateMoveWarp, "CMW_Aimbot", EC::late);
+        EC::Register(EC::LevelInit, reset, "INIT_Aimbot", EC::average);
+        EC::Register(EC::LevelShutdown, reset, "RESET_Aimbot", EC::average);
+        EC::Register(EC::CreateMove, createMove, "CM_Aimbot", EC::late);
+        EC::Register(EC::CreateMoveWarp, createMoveWarp, "CMW_Aimbot", EC::late);
 #if ENABLE_VISUALS
-        EC::Register(EC::Draw, DrawText, "DRAW_Aimbot", EC::average);
+        EC::Register(EC::Draw, drawText, "DRAW_Aimbot", EC::average);
 #endif
     });
 

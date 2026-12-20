@@ -406,7 +406,7 @@ static void applyAim(const candidate &c, bool with_attack)
     if (with_attack && c.ent && c.ent->m_Type() == ENTITY_PLAYER)
     {
         if (auto tick = lagcomp::tickFor(c.ent))
-            current_user_cmd->tick_count = *tick;
+            lagcomp::stamp(*tick);
         hitrate::AimbotShot(c.idx, c.hitbox != (int) hitbox_t::head);
     }
     if (*debug)

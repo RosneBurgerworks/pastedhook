@@ -12,6 +12,8 @@
 #include "HookedMethods.hpp"
 #include "hacks/Backtrack.hpp"
 #include "AntiAntiAim.hpp"
+#include "animationlayer.h"
+#include "reclasses.hpp"
 
 static settings::Float nightmode_gui{ "visual.night-mode.gui", "0" };
 static settings::Float nightmode_world{ "visual.night-mode.world", "0" };
@@ -20,6 +22,7 @@ static settings::Rgba nightmode_gui_color{ "visual.night-mode.gui-color", "00000
 static settings::Rgba nightmode_world_color{ "visual.night-mode.world-color", "000000FF" };
 static settings::Rgba nightmode_skybox_color{ "visual.night-mode.skybox-color", "000000FF" };
 static settings::Boolean no_shake{ "visual.no-shake", "true" };
+static settings::Boolean remove_taunts{ "remove.taunts", "false" };
 static settings::Boolean override_textures{ "visual.override-textures", "false" };
 static settings::String override_textures_texture{ "visual.override-textures.custom-texture", "dev/dev_measuregeneric01b" };
 static settings::Int skybox_changer{ "misc.skybox-override", "0" };
@@ -33,6 +36,65 @@ static bool update_skybox            = false;
 static bool nightmode_applied        = false;
 static int skybox_retries            = 0;
 static bool skybox_overridden        = false;
+
+constexpr int TAUNT_GESTURE_SLOT    = 5;
+constexpr int OVERLAY_COUNT_OFFSET = 16;
+
+struct HiddenTaunt
+{
+    IClientEntity *ent;
+    int index;
+    float weight;
+};
+static std::vector<HiddenTaunt> hidden_taunts;
+
+static C_AnimationLayer *tauntLayer(IClientEntity *ent)
+{
+    if (!ent || netvar.m_AnimOverlay <= 0)
+        return nullptr;
+    auto *layers    = *reinterpret_cast<C_AnimationLayer **>(uintptr_t(ent) + netvar.m_AnimOverlay);
+    const int count = *reinterpret_cast<const int *>(uintptr_t(ent) + netvar.m_AnimOverlay + OVERLAY_COUNT_OFFSET);
+    if (!layers || count <= TAUNT_GESTURE_SLOT || count > 15)
+        return nullptr;
+    C_AnimationLayer *layer = &layers[TAUNT_GESTURE_SLOT];
+    return layer->m_nOrder == TAUNT_GESTURE_SLOT ? layer : nullptr;
+}
+
+static void restoreTaunts()
+{
+    for (const HiddenTaunt &hidden : hidden_taunts)
+    {
+        if (g_IEntityList->GetClientEntity(hidden.index) != hidden.ent)
+            continue;
+        if (C_AnimationLayer *layer = tauntLayer(hidden.ent))
+        {
+            layer->m_flWeight = hidden.weight;
+            re::C_BaseAnimating::InvalidateBoneCache(hidden.ent);
+        }
+    }
+    hidden_taunts.clear();
+}
+
+static void hideTaunts()
+{
+    if (!remove_taunts)
+        return;
+    for (CachedEntity *player : entity_cache::player_cache)
+    {
+        if (CE_BAD(player) || !HasCondition<TFCond_Taunting>(player))
+            continue;
+        IClientEntity *ent      = RAW_ENT(player);
+        C_AnimationLayer *layer = tauntLayer(ent);
+        if (!layer)
+            continue;
+        const float weight = layer->m_flWeight;
+        if (!(weight > 0.0f))
+            continue;
+        hidden_taunts.push_back({ ent, player->m_IDX, weight });
+        layer->m_flWeight = 0.0f;
+        re::C_BaseAnimating::InvalidateBoneCache(ent);
+    }
+}
 
 constexpr uint32_t CALC_VIEW_INDEX = 299;
 
@@ -90,6 +152,7 @@ namespace hooked_methods
 #include "reclasses.hpp"
 DEFINE_HOOKED_METHOD(FrameStageNotify, void, void *this_, ClientFrameStage_t stage)
 {
+    restoreTaunts();
     if (!isHackActive())
         return original::FrameStageNotify(this_, stage);
 
@@ -296,7 +359,10 @@ DEFINE_HOOKED_METHOD(FrameStageNotify, void, void *this_, ClientFrameStage_t sta
     }
     original::FrameStageNotify(this_, stage);
     if (isHackActive() && !g_Settings.bInvalid && stage == FRAME_RENDER_START)
+    {
+        hideTaunts();
         lagcomp::onRenderStart();
+    }
 }
 template <typename T> void rvarCallback(settings::VariableBase<T> &, T)
 {

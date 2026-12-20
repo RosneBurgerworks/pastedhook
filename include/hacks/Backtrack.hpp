@@ -24,6 +24,7 @@ class BacktrackData
 {
 public:
     int tickcount{};
+    int simtick{ -1 };
     int entidx{};
 
     bool in_range{};
@@ -43,6 +44,7 @@ extern settings::Float latency;
 void adjustPing(INetChannel *ch);
 bool backtrackEnabled();
 bool isTickInRange(int tickcount);
+int stampTickFor(const BacktrackData &data);
 void MoveToTick(const BacktrackData &data);
 void RestoreEntity(int entidx);
 bool hasData();

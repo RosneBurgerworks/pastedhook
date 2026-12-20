@@ -12,8 +12,6 @@ static_assert(sizeof(C_AnimationLayer) == 0x2C, "TF2 linux64 C_AnimationLayer is
 
 namespace setupbones_reconst
 {
-static settings::Boolean remove_taunts("remove.taunts", "false");
-
 constexpr int MAX_OVERLAYS        = 15;
 constexpr int OVERLAY_SIZE_OFFSET = 16;
 constexpr size_t MAX_CACHED_HDRS  = 64;
@@ -43,19 +41,6 @@ static CStudioHdr *studioFor(const studiohdr_t *raw)
 static void clearStudioCache()
 {
     studio_cache.clear();
-}
-
-static bool isTauntSequence(CStudioHdr *hdr, int sequence)
-{
-    if (!hdr || sequence < 0 || sequence >= hdr->GetNumSeq())
-        return false;
-    const char *label = hdr->pSeqdesc(sequence).pszLabel();
-    if (!label)
-        return false;
-    for (const char *p = label; p[0] && p[1] && p[2] && p[3] && p[4]; ++p)
-        if ((p[0] | 0x20) == 't' && (p[1] | 0x20) == 'a' && (p[2] | 0x20) == 'u' && (p[3] | 0x20) == 'n' && (p[4] | 0x20) == 't')
-            return true;
-    return false;
 }
 
 static Vector playerOrigin(IClientEntity *ent)
@@ -112,8 +97,6 @@ static void accumulateLayers(IClientEntity *ent, CStudioHdr *hdr, IBoneSetup &bo
         const C_AnimationLayer &layer = layers[by_order[order]];
         const int sequence            = layer.m_nSequence;
         if (sequence < 0 || sequence >= hdr->GetNumSeq())
-            continue;
-        if (*remove_taunts && isTauntSequence(hdr, sequence))
             continue;
         bone_setup.AccumulatePose(pos, q, sequence, finiteOr(layer.m_flCycle, 0.0f), layer.m_flWeight, time, nullptr);
     }

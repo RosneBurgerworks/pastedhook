@@ -1,7 +1,10 @@
 #include "common.hpp"
 #include "Backtrack.hpp"
 #include "AntiCheatBypass.hpp"
+#include "lagcomp.hpp"
+#include "MiscTemporary.hpp"
 #include <hacks/Aimbot.hpp>
+#include <cmath>
 
 namespace hacks::tf2::backtrack
 {
@@ -103,6 +106,13 @@ float getLatency()
     float backtrack_latency = latency_rampup * std::clamp(*latency, 0.0f, 900.0f - real_latency);
 
     return backtrack_latency;
+}
+
+int stampTickFor(const BacktrackData &data)
+{
+    if (data.simtick < 0)
+        return data.tickcount;
+    return nolerp ? data.simtick : data.simtick + lagcomp::lerpTicks();
 }
 
 bool isTickInRange(int tickcount)
@@ -301,6 +311,7 @@ static void CreateMoveEarly()
             data.m_vecAngles = ent->m_vecAngle();
             data.m_vecOrigin = ent->m_vecOrigin();
             data.tickcount   = current_user_cmd->tick_count;
+            data.simtick     = std::isfinite(simtime) && simtime > 0.0f ? TIME_TO_TICKS(simtime) : -1;
             data.simtime     = simtime;
             data.animtime    = CE_FLOAT(ent, netvar.m_flAnimTime);
             data.cycle       = CE_FLOAT(ent, netvar.m_flCycle);
@@ -322,7 +333,7 @@ static void CreateMoveEarly()
 
         for (auto &tick : ent_data)
         {
-            tick.in_range = isTickInRange(tick.tickcount);
+            tick.in_range = isTickInRange(stampTickFor(tick));
 
             if (!tick.in_range)
                 continue;
@@ -377,7 +388,7 @@ static void CreateMoveLate()
         set_data = std::nullopt;
         return;
     }
-    current_user_cmd->tick_count = set_data->tickcount;
+    lagcomp::stamp(stampTickFor(*set_data));
     red_position                 = set_data->hitboxes.at(0).center;
     RestoreEntity(set_data->entidx);
 }

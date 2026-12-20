@@ -98,7 +98,7 @@ static struct
     std::string level_name;
     std::string last_repath_reason;
     Vector navto_dest;
-    size_t areas = 0, links = 0, jump_links = 0, drop_links = 0, cut_links = 0, isolated_areas = 0;
+    size_t areas = 0, links = 0, jump_links = 0, drop_links = 0, cut_links = 0, isolated_areas = 0, repaired_links = 0, repaired_areas = 0;
     long long last_solve_us = 0;
     size_t last_solve_expanded = 0, last_path_links = 0, last_path_crumbs = 0;
     int last_solve_attempts = 0;
@@ -231,6 +231,7 @@ struct NavLink
     float length;
     Vector dir;
     LinkType type;
+    bool repaired;
 };
 
 struct NavNode
@@ -439,6 +440,8 @@ public:
         buildLinks();
         computeReachable();
         buildGrid();
+        query_mark.assign(nodes.size(), 0);
+        repairGaps();
         hot.reserve(nodes.size());
         for (const NavNode &node : nodes)
             hot.push_back({ node.area->m_center, node.area->m_attributeFlags, node.area->m_TFattributeFlags });
@@ -1155,53 +1158,125 @@ private:
                         duplicate = true;
                 if (duplicate)
                     continue;
-
-                const CNavArea &to = *connection.area;
                 NavLink link{};
-                link.from = i;
-                link.to   = to_i;
-                computePortal(from, to, link.a, link.b);
-                auto set_mid = [&]()
-                {
-                    const float mx = (link.a.x + link.b.x) * 0.5f, my = (link.a.y + link.b.y) * 0.5f;
-                    link.z_from    = from.GetZ(mx, my);
-                    link.z_to      = to.GetZ(mx, my);
-                    link.mid       = Vector(mx, my, std::max(link.z_from, link.z_to));
-                };
-                set_mid();
-                float dz       = link.z_to - link.z_from;
-                bool have_dir  = false;
-                if (std::fabs(dz) > STEP_HEIGHT)
-                {
-                    const bool up = dz > 0.0f;
-                    Vector outward;
-                    if (edgePortal(from, to, up ? to : from, up ? from.m_center : to.m_center, link.a, link.b, outward))
-                    {
-                        set_mid();
-                        dz = link.z_to - link.z_from;
-                        link.dir = up ? -outward : outward;
-                        have_dir = true;
-                    }
-                }
-                if (!have_dir)
-                    link.dir = crossingDirection(from, to, link);
-                if (dz > PLAYER_JUMP_HEIGHT)
+                if (!makeLink(i, to_i, link))
                 {
                     ++navdebug.cut_links;
                     continue;
                 }
-                link.type = dz > STEP_HEIGHT ? LinkType::Jump : dz < -PLAYER_JUMP_HEIGHT ? LinkType::Drop : LinkType::Walk;
                 if (link.type == LinkType::Jump)
                     ++navdebug.jump_links;
                 else if (link.type == LinkType::Drop)
                     ++navdebug.drop_links;
-                link.length = from.m_center.DistTo(link.mid) + link.mid.DistTo(to.m_center);
                 links.push_back(link);
             }
             nodes[i].link_count = uint32_t(links.size()) - nodes[i].first_link;
             if (!nodes[i].link_count)
                 ++navdebug.isolated_areas;
         }
+    }
+
+    bool makeLink(uint32_t from_i, uint32_t to_i, NavLink &link) const
+    {
+        const CNavArea &from = *nodes[from_i].area;
+        const CNavArea &to   = *nodes[to_i].area;
+        link.from            = from_i;
+        link.to              = to_i;
+        computePortal(from, to, link.a, link.b);
+        auto set_mid = [&]()
+        {
+            const float mx = (link.a.x + link.b.x) * 0.5f, my = (link.a.y + link.b.y) * 0.5f;
+            link.z_from    = from.GetZ(mx, my);
+            link.z_to      = to.GetZ(mx, my);
+            link.mid       = Vector(mx, my, std::max(link.z_from, link.z_to));
+        };
+        set_mid();
+        float dz      = link.z_to - link.z_from;
+        bool have_dir = false;
+        if (std::fabs(dz) > STEP_HEIGHT)
+        {
+            const bool up = dz > 0.0f;
+            Vector outward;
+            if (edgePortal(from, to, up ? to : from, up ? from.m_center : to.m_center, link.a, link.b, outward))
+            {
+                set_mid();
+                dz       = link.z_to - link.z_from;
+                link.dir = up ? -outward : outward;
+                have_dir = true;
+            }
+        }
+        if (!have_dir)
+            link.dir = crossingDirection(from, to, link);
+        if (dz > PLAYER_JUMP_HEIGHT)
+            return false;
+        link.type   = dz > STEP_HEIGHT ? LinkType::Jump : dz < -PLAYER_JUMP_HEIGHT ? LinkType::Drop : LinkType::Walk;
+        link.length = from.m_center.DistTo(link.mid) + link.mid.DistTo(to.m_center);
+        return true;
+    }
+
+    static float rectGap(const CNavArea &a, const CNavArea &b)
+    {
+        const float dx = std::max({ a.m_nwCorner.x - b.m_seCorner.x, b.m_nwCorner.x - a.m_seCorner.x, 0.0f });
+        const float dy = std::max({ a.m_nwCorner.y - b.m_seCorner.y, b.m_nwCorner.y - a.m_seCorner.y, 0.0f });
+        return std::sqrt(dx * dx + dy * dy);
+    }
+
+    bool linked(uint32_t from_i, uint32_t to_i) const
+    {
+        for (uint32_t li = nodes[from_i].first_link; li < nodes[from_i].first_link + nodes[from_i].link_count; ++li)
+            if (links[li].to == to_i)
+                return true;
+        return false;
+    }
+
+    void repairGaps()
+    {
+        const size_t before = reachable_count;
+        for (int pass = 0; pass < 4 && reachable_count < nodes.size(); ++pass)
+        {
+            std::vector<std::vector<NavLink>> extra(nodes.size());
+            size_t added = 0;
+            for (uint32_t u = 0; u < nodes.size(); ++u)
+            {
+                if (reachable[u])
+                    continue;
+                const CNavArea &target = *nodes[u].area;
+                const Vector center    = target.m_center;
+                const float radius     = std::max(target.m_seCorner.x - target.m_nwCorner.x, target.m_seCorner.y - target.m_nwCorner.y) * 0.5f + HALF_PLAYER_WIDTH;
+                forEachNodeNear(center, radius,
+                                [&](uint32_t f)
+                                {
+                                    if (!reachable[f] || f == u || linked(f, u))
+                                        return;
+                                    if (rectGap(*nodes[f].area, target) > HALF_PLAYER_WIDTH)
+                                        return;
+                                    NavLink link{};
+                                    if (!makeLink(f, u, link) || link.type == LinkType::Drop)
+                                        return;
+                                    link.repaired = true;
+                                    extra[f].push_back(link);
+                                    ++added;
+                                });
+            }
+            if (!added)
+                break;
+            std::vector<NavLink> rebuilt;
+            rebuilt.reserve(links.size() + added);
+            for (uint32_t i = 0; i < nodes.size(); ++i)
+            {
+                const uint32_t first = uint32_t(rebuilt.size());
+                for (uint32_t li = nodes[i].first_link; li < nodes[i].first_link + nodes[i].link_count; ++li)
+                    rebuilt.push_back(links[li]);
+                for (const NavLink &link : extra[i])
+                    rebuilt.push_back(link);
+                nodes[i].first_link = first;
+                nodes[i].link_count = uint32_t(rebuilt.size()) - first;
+            }
+            links.swap(rebuilt);
+            navdebug.repaired_links += added;
+            computeReachable();
+        }
+        navdebug.repaired_areas = reachable_count - before;
     }
 
     void computeReachable()
@@ -1449,7 +1524,7 @@ static void ensureMapLoaded()
 
     cancelPathInternal();
     area_strikes.clear();
-    navdebug.jump_links = navdebug.drop_links = navdebug.cut_links = navdebug.isolated_areas = 0;
+    navdebug.jump_links = navdebug.drop_links = navdebug.cut_links = navdebug.isolated_areas = navdebug.repaired_links = navdebug.repaired_areas = 0;
 
     std::string nav_path = resolveNavPath(level_name);
     logging::Info("Pathing: Nav File location: %s", nav_path.c_str());
@@ -1460,7 +1535,7 @@ static void ensureMapLoaded()
     navdebug.areas    = map->nodes.size();
     navdebug.links    = map->links.size();
     if (map->ok)
-        logging::Info("Pathing: %zu areas, %zu links (%zu jump, %zu drop, %zu too high), %zu in main region, %zu isolated", navdebug.areas, navdebug.links, navdebug.jump_links, navdebug.drop_links, navdebug.cut_links, map->reachable_count, navdebug.isolated_areas);
+        logging::Info("Pathing: %zu areas, %zu links (%zu jump, %zu drop, %zu too high), %zu in main region, %zu isolated, %zu gap links reconnected %zu areas", navdebug.areas, navdebug.links, navdebug.jump_links, navdebug.drop_links, navdebug.cut_links, map->reachable_count, navdebug.isolated_areas, navdebug.repaired_links, navdebug.repaired_areas);
     else
         logging::Info("Pathing: nav file missing or invalid");
 }
@@ -1581,7 +1656,7 @@ static SearchContext makeContext(uint32_t start, int priority = 0)
     return ctx;
 }
 
-static uint32_t resolveGoal(const Vector &destination)
+static uint32_t resolveGoal(const Vector &destination, bool *stranded = nullptr)
 {
     uint32_t i = map->nodeAt(destination);
     if (i != NO_NODE && map->reachable[i])
@@ -1590,7 +1665,11 @@ static uint32_t resolveGoal(const Vector &destination)
     if (j == NO_NODE)
         j = map->nearestNode(destination, true, false);
     if (j != NO_NODE)
+    {
+        if (stranded && i != NO_NODE && destination.z - map->nodes[j].area->getNearestPoint(destination.AsVector2D()).z > PLAYER_JUMP_HEIGHT)
+            *stranded = true;
         return j;
+    }
     return i != NO_NODE ? i : map->nearestNode(destination, false, false);
 }
 
@@ -1684,10 +1763,16 @@ static bool planPath(const Vector &destination, int priority, std::string &why)
         why = "no start area";
         return false;
     }
-    const uint32_t goal = resolveGoal(destination);
+    bool stranded       = false;
+    const uint32_t goal = resolveGoal(destination, &stranded);
     if (goal == NO_NODE)
     {
         why = "no destination area";
+        return false;
+    }
+    if (stranded)
+    {
+        why = ::format("destination is on unreachable area #", map->nodes[map->nodeAt(destination)].area->m_id, ", more than a jump above the nearest reachable ground");
         return false;
     }
 
@@ -1718,12 +1803,16 @@ static bool planPath(const Vector &destination, int priority, std::string &why)
             if (map->search(s, goal, &route, c) < 0.0f)
                 return false;
             bool route_ok = true;
-            for (size_t k = 0; k < route.size() && k < VALIDATE_LINKS; ++k)
+            for (size_t k = 0; k < route.size(); ++k)
+            {
+                if (k >= VALIDATE_LINKS && !map->links[route[k]].repaired)
+                    continue;
                 if (!map->validateLink(route[k]))
                 {
                     route_ok = false;
                     break;
                 }
+            }
             if (route_ok)
                 return true;
         }
@@ -1842,8 +1931,9 @@ float getPathCost(const Vector &start, const Vector &dest)
     uint32_t s = map->nodeAt(start);
     if (s == NO_NODE)
         s = map->nearestNode(start, false, false);
-    const uint32_t d = resolveGoal(dest);
-    if (s == NO_NODE || d == NO_NODE)
+    bool stranded    = false;
+    const uint32_t d = resolveGoal(dest, &stranded);
+    if (s == NO_NODE || d == NO_NODE || stranded)
         return FLT_MAX;
     if (s == d)
         return start.DistTo(dest);
@@ -2544,7 +2634,7 @@ std::vector<std::string> getDebugInfoLines()
     std::vector<std::string> lines;
     lines.push_back(::format("cm:", navdebug.cm_calls, " nav:", *enabled ? "1" : "0", "/", hacks::tf2::NavBot::isEnabled() ? "1" : "0", " ready:", navdebug.ready_reason.empty() ? "yes" : ::format("no(", navdebug.ready_reason, ")")));
     if (map)
-        lines.push_back(::format("map '", map->mapname, "' ok:", map->ok ? "1" : "0", " areas:", navdebug.areas, " links:", navdebug.links, " (j", navdebug.jump_links, " d", navdebug.drop_links, " cut", navdebug.cut_links, ") main:", map->reachable_count, " iso:", navdebug.isolated_areas));
+        lines.push_back(::format("map '", map->mapname, "' ok:", map->ok ? "1" : "0", " areas:", navdebug.areas, " links:", navdebug.links, " (j", navdebug.jump_links, " d", navdebug.drop_links, " cut", navdebug.cut_links, " gap", navdebug.repaired_links, ") main:", map->reachable_count, " iso:", navdebug.isolated_areas, " fixed:", navdebug.repaired_areas));
     else
         lines.push_back(::format("map: not loaded level '", navdebug.level_name, "'"));
     lines.push_back(::format("navfile: '", navdebug.nav_path, "'"));

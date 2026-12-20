@@ -117,7 +117,7 @@ static void DrawCompactWatermark()
     };
     Segment segments[8];
     int count         = 0;
-    segments[count++] = { "pastedhook", name_color, nullptr, false };
+    segments[count++] = { "pastedhook indev", name_color, nullptr, false };
     segments[count++] = { "   ", separator, nullptr, true };
     segments[count++] = { clock_text, value, "00:00:00", false };
     segments[count++] = { "   ", separator, nullptr, true };
@@ -242,7 +242,7 @@ void DrawCheatVisuals()
         {
             auto color = colors::yellow;
             color.a    = 1.0f;
-            AddSideString("pastedhook", color);
+            AddSideString("pastedhook indev", color);
             if (!info_text_min)
             {
                 AddSideString(hack::GetVersion(),

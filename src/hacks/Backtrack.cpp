@@ -64,6 +64,18 @@ std::optional<std::vector<BacktrackData>> getGoodTicks(CachedEntity *ent)
     return valid_ticks->empty() ? std::nullopt : valid_ticks;
 }
 
+bool hasGoodTicks(CachedEntity *ent)
+{
+    if (CE_BAD(ent) || !ent->m_bAlivePlayer())
+        return false;
+    if (ent->m_IDX <= 0 || (std::size_t) ent->m_IDX > bt_data.size())
+        return false;
+    for (auto const &tick : bt_data[ent->m_IDX - 1])
+        if (tick.in_range)
+            return true;
+    return false;
+}
+
 static int lastincomingsequence = 0;
 std::deque<CIncomingSequence> sequences;
 static float latency_rampup = 0.0f;

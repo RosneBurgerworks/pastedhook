@@ -66,6 +66,12 @@ constexpr const char* inventory_find_item_by_def =
   "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 83 EC ? 4C 63 67 ? 45 85 E4 7E ? 4D 69 E4 ? ? ? ? 49 89 FD 41 89 F6";
 constexpr const char* tf_weapon_base_gun_get_bullet_spread =
   "55 31 D2 48 89 FE B9 ? ? ? ? 48 89 E5 41 54 53 48 89 FB 48 83 EC ? 48 63 87 ? ? ? ? 48 C1 E0 ?";
+constexpr const char* tf_weapon_base_gun_fire_bullet =
+  "55 48 89 E5 41 57 49 89 FF 41 56 41 55 41 54 53 48 89 F3 48 83 EC ? 48 8B 07 FF 90 ? ? ? ? 49 8B 07 4C 89 FF 45 0F B6 AF ? ? ? ? FF 90 ? ? ? ? 49 8B 07 4C 89 FF F3 0F 11 45 ? FF 90";
+constexpr const char* tf_fixed_weapon_spreads =
+  "55 48 89 E5 41 54 53 48 89 FB 48 83 EC 10 48 8B 05 ? ? ? ? 44 8B 60 58 48 8D 05 ? ? ? ? 48 8B 38 E8 ? ? ? ? 48 8D 7D EC 89 45 EC E8 ? ? ? ? 48 85 C0 74 ? 0F B6 40 70";
+constexpr const char* tf_weapon_base_get_damage_type =
+  "48 8B 07 55 48 89 E5 FF 90 ? ? ? ? 48 8D 15 ? ? ? ? 48 98 5D 8B 04 82 C3";
 constexpr const char* ctf_weapon_base_calc_is_attack_critical =
   "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 83 EC 18 E8 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8D 15 ? ? ? ? 31 C9 48 89 C7 48 8D 35 ? ? ? ? E8 ? ? ? ? 48 85 C0 49 89 C4 0F 84 ? ? ? ? 48 8B 00";
 constexpr const char* ctf_weapon_base_melee_calc_is_attack_critical_helper =

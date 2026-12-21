@@ -14,6 +14,58 @@ static constexpr float kDefaultInterval = 0.015f;
 
 static ConVar *sv_gravity = nullptr;
 
+class FilterProjectile : public trace::FilterDefault
+{
+public:
+    IClientEntity *target = nullptr;
+    bool hit_teammates    = false;
+
+    bool ShouldHitEntity(IHandleEntity *handle, int mask) override
+    {
+        if (!handle)
+            return false;
+        auto *entity = (IClientEntity *) handle;
+        if (target && entity == target)
+            return true;
+        if (hit_teammates)
+        {
+            if (entity == m_pSelf)
+                return false;
+            ClientClass *clazz = EntClientClass(entity);
+            if (!clazz)
+                return false;
+            if (class_is(clazz->m_ClassID, CL_CLASS(CFuncRespawnRoomVisualizer), CL_CLASS(CFuncAreaPortalWindow)))
+                return false;
+            return true;
+        }
+        return trace::FilterDefault::ShouldHitEntity(handle, mask);
+    }
+};
+
+static FilterProjectile filter_projectile;
+
+static bool segmentHit(const Model &model, const Vector &from, const Vector &to, CachedEntity *target, bool allow_miss, trace_t *out)
+{
+    trace_t local{};
+    trace_t *tr = out ? out : &local;
+    *tr         = trace_t{};
+    if (CE_BAD(target))
+        return false;
+
+    Ray_t ray;
+    const Vector hull(model.hull, model.hull, model.hull);
+    ray.Init(from, to, -hull, hull);
+    if (CE_GOOD(LOCAL_E))
+        filter_projectile.SetSelf(RAW_ENT(LOCAL_E));
+    filter_projectile.target        = RAW_ENT(target);
+    filter_projectile.hit_teammates = model.hit_teammates;
+    g_ITrace->TraceRay(ray, MASK_SHOT_HULL, &filter_projectile, tr);
+
+    if ((IClientEntity *) tr->m_pEnt == RAW_ENT(target))
+        return true;
+    return allow_miss ? !tr->DidHit() : false;
+}
+
 static float worldGravity()
 {
     if (!sv_gravity && g_ICvar)
@@ -57,6 +109,7 @@ bool modelFor(CachedEntity *weapon, Model &out)
     out.up_velocity = up_velocity;
     out.kind        = up_velocity > 0.0f ? launch_kind::pipe : launch_kind::fire_setup;
     out.hull        = hullForWeapon(weapon->m_iClassID());
+    out.hit_teammates = class_is(weapon->m_iClassID(), CL_CLASS(CTFCrossbow), CL_CLASS(CTFShotgunBuildingRescue));
     out.hitbox_aim  = out.kind == launch_kind::fire_setup && gravity < 0.01f;
     out.valid       = true;
     return true;
@@ -221,7 +274,7 @@ bool pathClear(const Model &model, const Launch &launch, const Vector &point, fl
             trail->push_back(launch.src);
             trail->push_back(point);
         }
-        return didProjectileHit(launch.src, point, ce, model.hull, false);
+        return segmentHit(model, launch.src, point, ce, false, nullptr);
     }
 
     const float dt = tickInterval();
@@ -239,7 +292,7 @@ bool pathClear(const Model &model, const Launch &launch, const Vector &point, fl
     {
         const Vector cur = at(t);
         trace_t tr{};
-        const bool clear = didProjectileHit(last, cur, ce, model.hull, true, &tr);
+        const bool clear = segmentHit(model, last, cur, ce, true, &tr);
         if (trail)
             trail->push_back(cur);
         if ((IClientEntity *) tr.m_pEnt == target)
@@ -298,6 +351,13 @@ bool solveMoving(const Model &model, CachedEntity *target, const std::vector<Aim
     box.ent   = raw;
     box.valid = true;
 
+    bool have_best    = false;
+    float best_flight = FLT_MAX;
+    Launch best_launch{};
+    Vector best_point{};
+    int best_idx = 0;
+    std::vector<Vector> best_trail;
+
     for (const auto &ap : points)
     {
         float flight = eye.DistTo(path[0] + ap.offset) / std::max(1.0f, model.speed);
@@ -323,25 +383,37 @@ bool solveMoving(const Model &model, CachedEntity *target, const std::vector<Aim
             }
             flight = next;
         }
-        if (!solved)
+        if (!solved || !(flight > 0.0f) || flight > clamped_time)
+            continue;
+        if (have_best && flight >= best_flight)
             continue;
 
         std::vector<Vector> trail;
         if (!pathClear(model, launch, point, ap.tolerance, raw, want_trail ? &trail : nullptr))
             continue;
 
-        out.launch      = launch;
-        out.point       = point;
-        out.lead        = flight;
-        out.point_index = idx;
+        have_best   = true;
+        best_flight = flight;
+        best_launch = launch;
+        best_point  = point;
+        best_idx    = idx;
         if (want_trail)
-        {
-            out.projectile_path = std::move(trail);
-            out.target_path.assign(path.begin(), path.begin() + std::min(idx + 1, count));
-        }
-        return true;
+            best_trail = std::move(trail);
     }
-    return false;
+
+    if (!have_best)
+        return false;
+
+    out.launch      = best_launch;
+    out.point       = best_point;
+    out.lead        = best_flight;
+    out.point_index = best_idx;
+    if (want_trail)
+    {
+        out.projectile_path = std::move(best_trail);
+        out.target_path.assign(path.begin(), path.begin() + std::min(best_idx + 1, count));
+    }
+    return true;
 }
 
 bool solveStatic(const Model &model, CachedEntity *target, const Vector &point, const Vector &velocity, float delay, float tolerance, bool want_trail, Solution &out)

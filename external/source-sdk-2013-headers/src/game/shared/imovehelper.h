@@ -17,7 +17,7 @@
 // Forward declarations
 //-----------------------------------------------------------------------------
 
-enum PLAYER_ANIM : int;
+enum PLAYER_ANIM;
 class IPhysicsSurfaceProps;
 class Vector;
 struct model_t;

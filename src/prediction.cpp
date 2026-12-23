@@ -8,6 +8,7 @@
 #include "navparser.hpp"
 #include <settings/Bool.hpp>
 #include <boost/circular_buffer.hpp>
+enum PLAYER_ANIM : int;
 #include <game/shared/imovehelper.h>
 // CPrediction::StartCommand stores m_pCurrentCommand immediately before m_hConstraintEntity.
 namespace hacks::shared::aimbot

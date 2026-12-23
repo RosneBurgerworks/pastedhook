@@ -12,6 +12,7 @@
 #include <inetchannel.h>
 #include <inetmessage.h>
 #include <inetmsghandler.h>
+#include <engine/iserverplugin.h>
 #include <KeyValues.h>
 #include "bitvec.h"
 #include "CSignature.h"
@@ -193,18 +194,6 @@ protected:
 #define MAX_OSPATH 260
 
 #define NETMSG_TYPE_BITS 6
-typedef int QueryCvarCookie_t;
-#ifndef EQUERYCVARVALUESTATUS_DEFINED
-#define EQUERYCVARVALUESTATUS_DEFINED
-typedef enum
-{
-    eQueryCvarValueStatus_ValueIntact   = 0, // It got the value fine.
-    eQueryCvarValueStatus_CvarNotFound  = 1,
-    eQueryCvarValueStatus_NotACvar      = 2, // There's a ConCommand, but it's not a ConVar.
-    eQueryCvarValueStatus_CvarProtected = 3  // The cvar was marked with FCVAR_SERVER_CAN_NOT_QUERY, so the server
-                                             // is not allowed to have its value.
-} EQueryCvarValueStatus;
-#endif
 
 class CLC_RespondCvarValue : public CNetMessage
 {

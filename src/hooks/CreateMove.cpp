@@ -20,6 +20,7 @@
 #include "nospread.hpp"
 #include "Warp.hpp"
 #include "Tickbase.hpp"
+enum PLAYER_ANIM : int;
 #include <game/shared/imovehelper.h>
 
 settings::Boolean roll_speedhack{ "misc.roll-speedhack", "false" };

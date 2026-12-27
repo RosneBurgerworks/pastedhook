@@ -131,6 +131,10 @@ struct offsets
     {
         return vtables::engine_vgui::paint;
     }
+    static constexpr uint32_t VGuiSimulate()
+    {
+        return vtables::engine_vgui::simulate;
+    }
     static constexpr uint32_t SendDatagram()
     {
         return vtables::netchan::send_datagram;

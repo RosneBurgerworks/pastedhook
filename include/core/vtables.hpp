@@ -374,7 +374,8 @@ constexpr std::size_t server_cmd_key_values     = 128;
 
 namespace engine_vgui
 {
-constexpr std::size_t paint = 15;
+constexpr std::size_t paint    = 15;
+constexpr std::size_t simulate = 36;
 }
 
 namespace engine_sound

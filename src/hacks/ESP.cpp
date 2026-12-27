@@ -10,6 +10,7 @@
 #include <settings/Bool.hpp>
 #include "common.hpp"
 #include "soundcache.hpp"
+#include "StreamerMode.hpp"
 
 namespace hacks::shared::esp
 {
@@ -1077,7 +1078,7 @@ void _FASTCALL ProcessEntity(CachedEntity *ent)
             {
                 // Playername
                 if (show_name)
-                    AddEntityString(ent, std::string(info.name));
+                    AddEntityString(ent, std::string(streamer::displayName(info)));
 
                 // Player class
                 if (show_class)

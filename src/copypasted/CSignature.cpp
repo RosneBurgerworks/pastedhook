@@ -1,7 +1,10 @@
 #include "common.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <elf.h>
 #include <fcntl.h>
+#include <mutex>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <cstring>
@@ -114,6 +117,49 @@ void *CSignature::GetModuleHandleSafe(const char *pszModuleName)
 }
 
 static CSignature_space::SharedObjStorage objects[CSignature_space::entry_count];
+static std::mutex scan_mutex;
+static std::atomic<long long> last_scan_ms{ 0 };
+static std::atomic<bool> scan_pages_resident{ false };
+
+static long long SteadyMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+struct ScanStamp
+{
+    ScanStamp()
+    {
+        Touch();
+    }
+    ~ScanStamp()
+    {
+        Touch();
+    }
+    static void Touch()
+    {
+        scan_pages_resident = true;
+        last_scan_ms        = SteadyMs();
+    }
+};
+
+void CSignature::ReleaseScanPages(unsigned idle_ms)
+{
+    if (!scan_pages_resident || SteadyMs() - last_scan_ms < static_cast<long long>(idle_ms))
+        return;
+    std::lock_guard<std::mutex> lock(scan_mutex);
+    scan_pages_resident  = false;
+    const long page_size = sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096;
+    for (const auto &object : objects)
+    {
+        if (!object.inited || !object.module || object.textSize <= 0)
+            continue;
+        const uintptr_t first = uintptr_t(object.module) + uintptr_t(object.textOffset);
+        const uintptr_t begin = first & ~uintptr_t(page_size - 1);
+        const uintptr_t end   = first + uintptr_t(object.textSize);
+        madvise(reinterpret_cast<void *>(begin), end - begin, MADV_DONTNEED);
+    }
+}
 
 uintptr_t CSignature::GetSignature(const char *chPattern, sharedobj::SharedObject &obj, int idx)
 {
@@ -122,6 +168,7 @@ uintptr_t CSignature::GetSignature(const char *chPattern, sharedobj::SharedObjec
 
 uintptr_t CSignature::GetSignatureOccurrence(const char *chPattern, sharedobj::SharedObject &obj, int idx, int occurrence)
 {
+    std::lock_guard<std::mutex> lock(scan_mutex);
     auto &object = objects[idx];
     if (!object.inited)
     {
@@ -148,6 +195,7 @@ uintptr_t CSignature::GetSignatureOccurrence(const char *chPattern, sharedobj::S
 
     const uintptr_t begin = uintptr_t(object.module) + object.textOffset;
     const uintptr_t end   = begin + object.textSize;
+    ScanStamp stamp;
 
     uintptr_t patr = 0;
     uintptr_t from = begin;

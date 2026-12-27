@@ -4,6 +4,7 @@
 #include <boost/algorithm/string.hpp>
 #include "DetourHook.hpp"
 #include "nullnexus.hpp"
+#include "StreamerMode.hpp"
 #if ENABLE_VISUALS
 #include "colors.hpp"
 #include "MiscTemporary.hpp"
@@ -81,7 +82,7 @@ void authedplayers(std::vector<std::string> steamids)
                                {
                                    // Use actual steamid to set cat status
                                    if (playerlist::ChangeState(pinfo.friendsID, playerlist::k_EState::CAT))
-                                       PrintChat("\x07%06X%s\x01 Marked as CAT (Nullnexus user)", 0xe05938, pinfo.name);
+                                       PrintChat("\x07%06X%s\x01 Marked as CAT (Nullnexus user)", 0xe05938, streamer::displayName(pinfo));
                                    return true;
                                }
                                return false;

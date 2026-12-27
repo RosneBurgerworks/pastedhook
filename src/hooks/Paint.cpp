@@ -8,7 +8,6 @@
 #include <hacks/hacklist.hpp>
 #include <settings/Bool.hpp>
 #include "common.hpp"
-#include "hitrate.hpp"
 #include "hack.hpp"
 #if ENABLE_VISUALS
 #include "drawmgr.hpp"
@@ -53,7 +52,6 @@ DEFINE_HOOKED_METHOD(Paint, void, IEngineVGui *this_, PaintMode_t mode)
     if (mode & PaintMode_t::PAINT_UIPANELS)
 #endif
     {
-        hitrate::Update();
 #if !ENABLE_VISUALS
         if (*die_if_vac && checkmmban.test_and_set(1000))
         {

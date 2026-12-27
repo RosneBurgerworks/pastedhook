@@ -6,6 +6,7 @@
  */
 
 #include "aimcore.hpp"
+#include "SetupBonesReconst.hpp"
 #include "lagcomp.hpp"
 #include "movesim.hpp"
 #include "projsolve.hpp"
@@ -116,6 +117,8 @@ static settings::Float accuracy_anim_base{ "aimbot.accuracy.animation-base", "1.
 static settings::Float accuracy_anim_speed{ "aimbot.accuracy.animation-speed", "2" };
 static settings::Float accuracy_comp_error{ "aimbot.accuracy.compensation-error", "0.25" };
 static settings::Int point_density{ "aimbot.accuracy.point-density", "2" };
+static settings::Boolean head_phases{ "aimbot.accuracy.head-phases", "true" };
+static settings::Boolean sniper_full_range{ "aimbot.target.sniper-full-range", "true" };
 static settings::Boolean melee_swing_check{ "aimbot.melee.swing-check", "true" };
 
 settings::Boolean engine_projpred{ "aimbot.debug.engine-pp", "1" };
@@ -139,6 +142,85 @@ static projsolve::Model proj_model{};
 
 static aimcore::Bullet shot_bullet{};
 static aimcore::ErrorTuning error_tuning{};
+
+static constexpr int PHASE_MIN_POSES    = 2;
+static constexpr int HEAD_RING_STEPS    = 8;
+static constexpr int HEAD_RINGS         = 2;
+static constexpr float HEAD_RING_STEP   = 1.5f;
+static constexpr int HEAD_PATH_TRACES   = 4;
+static constexpr int HEAD_POINT_LIMIT   = 2 + HEAD_RINGS * HEAD_RING_STEPS;
+
+static aimcore::Pose phase_poses[aimcore::k_phase_samples];
+static int phase_count   = 0;
+static int phase_entity  = -1;
+static int phase_command = -1;
+
+struct accuracy_stats
+{
+    unsigned long phase_builds{ 0 };
+    unsigned long secured{ 0 };
+    unsigned long secured_full{ 0 };
+    unsigned long secured_confident{ 0 };
+    unsigned long body_fallback{ 0 };
+    unsigned long unresolved{ 0 };
+    unsigned long surround_rejects{ 0 };
+    unsigned long shots_secured{ 0 };
+    unsigned long shots_live{ 0 };
+    unsigned long coverage[aimcore::k_phase_samples + 1]{};
+    double spread_sum{ 0.0 };
+    float spread_max{ 0.0f };
+    unsigned long spread_samples{ 0 };
+    unsigned long live_checks{ 0 };
+    unsigned long live_mismatch{ 0 };
+    float live_max_delta{ 0.0f };
+};
+static accuracy_stats accuracy;
+static constexpr float LIVE_MATCH_TOLERANCE = 0.01f;
+
+static void logSurroundBoxes()
+{
+    int specified = 0, other = 0;
+    Vector lo_min{ FLT_MAX, FLT_MAX, FLT_MAX }, lo_max{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+    Vector hi_min{ FLT_MAX, FLT_MAX, FLT_MAX }, hi_max{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+    for (int i = 1; i <= g_GlobalVars->maxClients; ++i)
+    {
+        CachedEntity *ent = ENTITY(i);
+        if (CE_BAD(ent) || ent->m_Type() != ENTITY_PLAYER || !ent->m_bAlivePlayer())
+            continue;
+        Vector lo, hi;
+        if (!aimcore::surroundBox(ent, Vector{ 0.0f, 0.0f, 0.0f }, lo, hi))
+        {
+            ++other;
+            continue;
+        }
+        ++specified;
+        VectorMin(lo, lo_min, lo_min);
+        VectorMax(lo, lo_max, lo_max);
+        VectorMin(hi, hi_min, hi_min);
+        VectorMax(hi, hi_max, hi_max);
+    }
+    if (!specified)
+    {
+        logging::Info("aimbot accuracy: surround boxes: 0 players with specified bounds, %d without", other);
+        return;
+    }
+    logging::Info("aimbot accuracy: surround boxes: %d players with specified bounds, %d without; mins from (%.2f %.2f %.2f) to (%.2f %.2f %.2f), maxs from (%.2f %.2f %.2f) to (%.2f %.2f %.2f)", specified, other, lo_min.x, lo_min.y, lo_min.z, lo_max.x, lo_max.y, lo_max.z, hi_min.x, hi_min.y, hi_min.z, hi_max.x, hi_max.y, hi_max.z);
+}
+
+static_assert(aimcore::k_phase_samples == 8, "logAccuracy prints nine coverage buckets");
+
+static void logAccuracy()
+{
+    const accuracy_stats &a = accuracy;
+    logging::Info("aimbot accuracy: %lu phase builds, %lu head plans secured (%lu covered all phases, %lu confident), %lu body fallbacks, %lu unresolved, %lu rays outside the surround box", a.phase_builds, a.secured, a.secured_full, a.secured_confident, a.body_fallback, a.unresolved, a.surround_rejects);
+    logging::Info("aimbot accuracy: shots %lu on secured heads, %lu on live plans; head centre spread across phases mean %.2f max %.2f units over %lu samples", a.shots_secured, a.shots_live, a.spread_samples ? a.spread_sum / (double) a.spread_samples : 0.0, a.spread_max, a.spread_samples);
+    logging::Info("aimbot accuracy: phases covered 0..8 = %lu %lu %lu %lu %lu %lu %lu %lu %lu", a.coverage[0], a.coverage[1], a.coverage[2], a.coverage[3], a.coverage[4], a.coverage[5], a.coverage[6], a.coverage[7], a.coverage[8]);
+    logging::Info("aimbot accuracy: phase 0 vs live head box %lu checks, %lu over %.2f units, max %.4f", a.live_checks, a.live_mismatch, LIVE_MATCH_TOLERANCE, a.live_max_delta);
+    logSurroundBoxes();
+}
+
+static CatCommand accuracy_stats_cmd("aimbot_accuracy_stats", "Log the aimbot head-phase and surround-box counters", []() { logAccuracy(); });
+static CatCommand accuracy_stats_clear("aimbot_accuracy_stats_clear", "Clear the aimbot accuracy counters", []() { accuracy = accuracy_stats{}; });
 
 static aim_target target_last;
 static int committed_idx     = -1;
@@ -237,7 +319,11 @@ static float effectiveTargetingRange()
     if (LOCAL_W->m_iClassID() == CL_CLASS(CTFWeaponFlameBall))
         return 512.0f;
     if (GetWeaponMode() == weapon_hitscan && shot_bullet.valid)
+    {
+        if (*sniper_full_range && g_pLocalPlayer->holding_sniper_rifle)
+            return shot_bullet.reach;
         return std::min((float) max_range, shot_bullet.reach);
+    }
     return (float) max_range;
 }
 
@@ -476,6 +562,21 @@ static float requiredMargin(CachedEntity *ent, float distance)
     return budget.required;
 }
 
+static Vector hullOrigin(CachedEntity *ent)
+{
+    if (shouldBacktrack(ent))
+        return re::C_BaseEntity::GetAbsOrigin(RAW_ENT(ent));
+    return setupbones_reconst::BuildOrigin(RAW_ENT(ent));
+}
+
+static bool rayEntersSurround(CachedEntity *ent, const Vector &probe_origin, const Vector &dir)
+{
+    if (aimcore::crossesSurround(ent, hullOrigin(ent), probe_origin, dir, shot_bullet.reach))
+        return true;
+    ++accuracy.surround_rejects;
+    return false;
+}
+
 static bool evaluateRay(CachedEntity *ent, const Vector &eye, const Vector &probe_origin, const aimcore::Candidate &candidate, bool exact_head, float required, shot_plan &out)
 {
     const aimcore::Impact impact = aimcore::firstImpact(ent, probe_origin, candidate.direction);
@@ -484,6 +585,8 @@ static bool evaluateRay(CachedEntity *ent, const Vector &eye, const Vector &prob
     if (exact_head && !impact.head)
         return false;
     if (impact.enter > shot_bullet.reach)
+        return false;
+    if (!rayEntersSurround(ent, probe_origin, candidate.direction))
         return false;
     if (!aimcore::shotPathClear(ent, eye, eye + candidate.direction * impact.enter, shot_bullet))
         return false;
@@ -514,7 +617,7 @@ static float centerClearance(CachedEntity *ent, int hb, const Vector &eye, const
     return probe.hit ? probe.clearance : -1.0f;
 }
 
-static int buildHitboxOrder(CachedEntity *ent, int preferred, const Vector &eye, const Vector &compensation, int order[HITBOXES_SIZE])
+static int buildHitboxOrder(CachedEntity *ent, int preferred, const Vector &eye, const Vector &compensation, int order[HITBOXES_SIZE], bool allow_head = true)
 {
     const int available = std::min((int) ent->hitboxes.GetNumHitboxes(), (int) CACHE_MAX_HITBOXES);
     int count           = 0;
@@ -522,6 +625,8 @@ static int buildHitboxOrder(CachedEntity *ent, int preferred, const Vector &eye,
     auto add = [&](int hb)
     {
         if (hb < 0 || hb >= available || count >= HITBOXES_SIZE || !aimcore::hitboxShootable(ent, hb))
+            return;
+        if (!allow_head && aimcore::isHeadHitbox(ent, hb))
             return;
         for (int i = 0; i < count; ++i)
             if (order[i] == hb)
@@ -568,7 +673,7 @@ static int buildHitboxOrder(CachedEntity *ent, int preferred, const Vector &eye,
     return count;
 }
 
-static bool resolveHitscanPlayer(CachedEntity *ent, int preferred, const Vector &compensation, float required, shot_plan &out)
+static bool resolveHitscanPlayer(CachedEntity *ent, int preferred, const Vector &compensation, float required, shot_plan &out, bool allow_head = true)
 {
     const Vector eye          = g_pLocalPlayer->v_Eye;
     const Vector probe_origin = eye - compensation;
@@ -576,7 +681,7 @@ static bool resolveHitscanPlayer(CachedEntity *ent, int preferred, const Vector 
     const int level           = pointLevel();
 
     int order[HITBOXES_SIZE];
-    const int boxes = buildHitboxOrder(ent, preferred, eye, compensation, order);
+    const int boxes = buildHitboxOrder(ent, preferred, eye, compensation, order, allow_head);
     if (boxes <= 0)
         return false;
 
@@ -704,6 +809,191 @@ static bool hitscanResolve(aim_target &t)
     t.visible      = true;
     t.confident    = true;
     return true;
+}
+
+static bool phasesFor(CachedEntity *ent)
+{
+    const int command = current_user_cmd ? current_user_cmd->command_number : -1;
+    if (command != -1 && phase_entity == ent->m_IDX && phase_command == command)
+        return phase_count >= PHASE_MIN_POSES;
+    phase_entity  = ent->m_IDX;
+    phase_command = command;
+    phase_count   = aimcore::samplePoses(ent, phase_poses);
+    ++accuracy.phase_builds;
+    return phase_count >= PHASE_MIN_POSES;
+}
+
+static bool phasesCurrent(CachedEntity *ent)
+{
+    const int command = current_user_cmd ? current_user_cmd->command_number : -1;
+    return command != -1 && ent && phase_entity == ent->m_IDX && phase_command == command && phase_count >= PHASE_MIN_POSES;
+}
+
+static Vector boxCenter(const aimcore::Box &box)
+{
+    const Vector mid = (box.lo + box.hi) * 0.5f;
+    return box.origin + box.axis[0] * mid.x + box.axis[1] * mid.y + box.axis[2] * mid.z;
+}
+
+static bool headPhaseCenter(int hitbox, Vector &center, float &spread)
+{
+    Vector sum{ 0.0f, 0.0f, 0.0f };
+    Vector centers[aimcore::k_phase_samples];
+    int found = 0;
+    for (int s = 0; s < phase_count && s < aimcore::k_phase_samples; ++s)
+    {
+        const aimcore::Pose &pose = phase_poses[s];
+        if (!pose.valid || hitbox < 0 || hitbox >= pose.count || !pose.box[hitbox].valid)
+            continue;
+        centers[found] = boxCenter(pose.box[hitbox]);
+        sum += centers[found];
+        ++found;
+    }
+    if (found < PHASE_MIN_POSES)
+        return false;
+    center = sum / (float) found;
+    spread = 0.0f;
+    for (int i = 0; i < found; ++i)
+        spread = std::max(spread, centers[i].DistTo(center));
+    return std::isfinite(center.x) && std::isfinite(center.y) && std::isfinite(center.z);
+}
+
+struct head_choice
+{
+    Vector world{ 0.0f, 0.0f, 0.0f };
+    Vector direction{ 0.0f, 0.0f, 0.0f };
+    aimcore::Coverage coverage{};
+};
+
+static bool betterHead(const head_choice &a, const head_choice &b)
+{
+    if (a.coverage.covered != b.coverage.covered)
+        return a.coverage.covered > b.coverage.covered;
+    return a.coverage.clearance > b.coverage.clearance;
+}
+
+static bool applyBodyFallback(aim_target &t)
+{
+    shot_plan body;
+    if (!resolveHitscanPlayer(t.ent, modelHitbox(t.ent, hitbox_t::spine_1), t.compensation, t.required, body, false) || !body.confident)
+        return false;
+    t.hitbox       = body.hitbox;
+    t.aim_position = body.point;
+    t.clearance    = body.clearance;
+    t.distance     = body.distance;
+    t.confident    = true;
+    t.secured      = false;
+    t.fov          = GetFov(g_pLocalPlayer->v_OrigViewangles, g_pLocalPlayer->v_Eye, body.point);
+    ++accuracy.body_fallback;
+    return true;
+}
+
+static void secureHeadshot(aim_target &t)
+{
+    if (!*head_phases || !t.valid || !t.ent || CE_BAD(t.ent) || t.ent->m_Type() != ENTITY_PLAYER)
+        return;
+    if (GetWeaponMode() != weapon_hitscan || !headshotMatters() || !aimcore::isHeadHitbox(t.ent, t.hitbox) || shouldBacktrack(t.ent))
+        return;
+    if (!phasesFor(t.ent))
+        return;
+
+    aimcore::Box live;
+    if (phase_poses[0].valid && t.hitbox < phase_poses[0].count && phase_poses[0].box[t.hitbox].valid && aimcore::resolveBox(t.ent, t.hitbox, live))
+    {
+        const float delta = boxCenter(live).DistTo(boxCenter(phase_poses[0].box[t.hitbox]));
+        ++accuracy.live_checks;
+        if (!(delta <= LIVE_MATCH_TOLERANCE))
+            ++accuracy.live_mismatch;
+        if (std::isfinite(delta))
+            accuracy.live_max_delta = std::max(accuracy.live_max_delta, delta);
+    }
+
+    Vector center;
+    float spread = 0.0f;
+    if (!headPhaseCenter(t.hitbox, center, spread))
+        return;
+    accuracy.spread_sum += spread;
+    accuracy.spread_max = std::max(accuracy.spread_max, spread);
+    ++accuracy.spread_samples;
+
+    const Vector eye   = g_pLocalPlayer->v_Eye;
+    const Vector probe = eye - t.compensation;
+
+    Vector view = center - probe;
+    if (view.NormalizeInPlace() < 1.0f)
+        return;
+    Vector right(-view.y, view.x, 0.0f);
+    if (right.NormalizeInPlace() < 1e-3f)
+        right = Vector(1.0f, 0.0f, 0.0f);
+    Vector up;
+    CrossProduct(right, view, up);
+    up.NormalizeInPlace();
+
+    Vector points[HEAD_POINT_LIMIT];
+    int point_count       = 0;
+    points[point_count++] = center;
+    points[point_count++] = t.aim_position - t.compensation;
+    for (int ring = 1; ring <= HEAD_RINGS; ++ring)
+        for (int step = 0; step < HEAD_RING_STEPS; ++step)
+        {
+            const float angle     = DEG2RAD(360.0f * (float) step / (float) HEAD_RING_STEPS);
+            points[point_count++] = center + (right * std::cos(angle) + up * std::sin(angle)) * (HEAD_RING_STEP * (float) ring);
+        }
+
+    head_choice choices[HEAD_POINT_LIMIT];
+    int choice_count = 0;
+    for (int i = 0; i < point_count; ++i)
+    {
+        head_choice choice;
+        choice.world     = points[i] + t.compensation;
+        choice.direction = choice.world - eye;
+        if (!(choice.direction.NormalizeInPlace() > 1.0f))
+            continue;
+        if (!rayEntersSurround(t.ent, probe, choice.direction))
+            continue;
+        choice.coverage = aimcore::headCoverage(t.ent, phase_poses, phase_count, probe, choice.direction);
+        if (!choice.coverage.covered || choice.coverage.enter > shot_bullet.reach)
+            continue;
+        choices[choice_count++] = choice;
+    }
+    std::stable_sort(choices, choices + choice_count, betterHead);
+
+    const head_choice *pick = nullptr;
+    for (int i = 0; i < choice_count && i < HEAD_PATH_TRACES; ++i)
+        if (aimcore::shotPathClear(t.ent, eye, eye + choices[i].direction * choices[i].coverage.enter, shot_bullet))
+        {
+            pick = &choices[i];
+            break;
+        }
+
+    const bool full      = pick && pick->coverage.covered == pick->coverage.total;
+    const bool confident = full && pick->coverage.clearance >= t.required && pick->coverage.enter <= shot_bullet.range;
+    if (pick && pick->coverage.total == aimcore::k_phase_samples)
+        ++accuracy.coverage[pick->coverage.covered];
+
+    if (!confident && strictAccuracy() && !*wait_for_headshot && applyBodyFallback(t))
+        return;
+
+    if (!pick)
+    {
+        ++accuracy.unresolved;
+        t.confident = false;
+        return;
+    }
+
+    ++accuracy.secured;
+    if (full)
+        ++accuracy.secured_full;
+    if (confident)
+        ++accuracy.secured_confident;
+    t.aim_position   = pick->world;
+    t.clearance      = pick->coverage.clearance;
+    t.distance       = pick->world.DistTo(eye);
+    t.fov            = GetFov(g_pLocalPlayer->v_OrigViewangles, eye, pick->world);
+    t.confident      = confident;
+    t.secured        = true;
+    t.coverage       = pick->coverage.covered;
+    t.coverage_total = pick->coverage.total;
 }
 
 static bool meleeResolve(aim_target &t)
@@ -1289,8 +1579,20 @@ static bool bulletRayOnHitbox(const aim_target &target)
     if (target.ent->m_Type() != ENTITY_PLAYER)
         return aimcore::shotLandsOn(target.ent, g_pLocalPlayer->v_Eye, forward, shot_bullet);
 
-    const Vector eye             = g_pLocalPlayer->v_Eye;
-    const aimcore::Impact impact = aimcore::firstImpact(target.ent, eye - target.compensation, forward);
+    const Vector eye   = g_pLocalPlayer->v_Eye;
+    const Vector probe = eye - target.compensation;
+    if (!rayEntersSurround(target.ent, probe, forward))
+        return false;
+    if (target.secured && phasesCurrent(target.ent))
+    {
+        const aimcore::Coverage cov = aimcore::headCoverage(target.ent, phase_poses, phase_count, probe, forward);
+        if (!cov.covered || cov.enter > shot_bullet.reach)
+            return false;
+        if (strictAccuracy() && (cov.covered < cov.total || cov.clearance < target.required))
+            return false;
+        return aimcore::shotPathClear(target.ent, eye, eye + forward * cov.enter, shot_bullet);
+    }
+    const aimcore::Impact impact = aimcore::firstImpact(target.ent, probe, forward);
     if (!impact.hit || impact.enter > shot_bullet.reach)
         return false;
     if (headshotMatters() && aimcore::isHeadHitbox(target.ent, target.hitbox) && !impact.head)
@@ -1416,8 +1718,10 @@ static void doAutoshoot(aim_target target)
     if (attack)
     {
         current_user_cmd->buttons |= IN_ATTACK | (*autoreload && carryingHeatmaker() ? IN_RELOAD : 0);
+        if (target.valid && g_pLocalPlayer->weapon_mode == weapon_hitscan)
+            ++(target.secured ? accuracy.shots_secured : accuracy.shots_live);
         if (target.valid)
-            hitrate::AimbotShot(target.ent->m_IDX, !aimcore::isHeadHitbox(target.ent, target.hitbox));
+            hitrate::AimbotShot(target.ent->m_IDX, !aimcore::isHeadHitbox(target.ent, target.hitbox), target.secured);
         *bSendPackets = true;
     }
     if (LOCAL_W->m_iClassID() == CL_CLASS(CTFLaserPointer))
@@ -1751,6 +2055,7 @@ static void createMoveInner()
     {
         updateShouldBacktrack(should_bt);
         target_last = retrieveBestTarget(aimkey_status);
+        secureHeadshot(target_last);
         if (target_last.valid)
         {
             aim(target_last);
@@ -1843,6 +2148,9 @@ static void reset()
     projectile_required = false;
     proj_model          = projsolve::Model{};
     shot_bullet         = aimcore::Bullet{};
+    phase_entity        = -1;
+    phase_command       = -1;
+    phase_count         = 0;
 #if ENABLE_VISUALS
     draw_live = draw_state{};
     {

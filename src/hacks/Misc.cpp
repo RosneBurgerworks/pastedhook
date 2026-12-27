@@ -6,6 +6,7 @@
  */
 
 #include "common.hpp"
+#include "StreamerMode.hpp"
 #include <unistd.h>
 #include <regex>
 #include <sys/types.h>
@@ -483,7 +484,7 @@ void Draw()
                     observermode = "Freecam";
                     break;
                 }
-                AddSideString(format(info.name, " - (", observermode, ")"), color);
+                AddSideString(format(streamer::displayName(info), " - (", observermode, ")"), color);
             }
         }
     }

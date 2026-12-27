@@ -27,9 +27,12 @@ struct aim_target
     float required{ 0.0f };
     float distance{ 0.0f };
     int hitbox{ -1 };
+    int coverage{ 0 };
+    int coverage_total{ 0 };
     bool has_launch{ false };
     bool visible{ false };
     bool confident{ false };
+    bool secured{ false };
     bool valid{ false };
 };
 

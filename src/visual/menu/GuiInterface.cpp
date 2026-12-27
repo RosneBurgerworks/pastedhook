@@ -250,6 +250,8 @@ void gui::draw()
 
     std::lock_guard lock(zerokernel::Menu::mutex);
     zerokernel::Menu::instance->update();
+    if (controller)
+        controller->refreshPrivacy();
     if (skin_controller)
         skin_controller->update();
     zerokernel::Menu::instance->render();

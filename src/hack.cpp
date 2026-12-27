@@ -417,6 +417,9 @@ void hack::Hook()
 #endif
     hooks::enginevgui.Set(g_IEngineVGui);
     hooks::enginevgui.HookMethod(HOOK_ARGS(Paint));
+#if ENABLE_TEXTMODE
+    hooks::enginevgui.HookMethod(HOOK_ARGS(VGuiSimulate));
+#endif
     hooks::enginevgui.Apply();
 
     hooks::engine.Set(g_IEngine);

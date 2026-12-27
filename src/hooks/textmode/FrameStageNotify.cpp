@@ -14,6 +14,8 @@ DEFINE_HOOKED_METHOD(FrameStageNotify, void, void *this_, ClientFrameStage_t sta
         hack::PumpEngine();
 
     original::FrameStageNotify(this_, stage);
+    if (stage == FRAME_NET_UPDATE_END)
+        lagcomp::onNetUpdateEnd();
     if (stage == FRAME_RENDER_START)
         lagcomp::onRenderStart();
 }

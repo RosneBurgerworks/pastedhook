@@ -56,6 +56,7 @@ public:
     static uintptr_t GetMaterialSystemSignature(const char *chPattern);
     static uintptr_t GetSteamClientSignature(const char *chPattern);
     static uintptr_t GetSteamClientSignatureQuiet(const char *chPattern);
+    static void ReleaseScanPages(unsigned idle_ms);
 };
 
 inline uintptr_t SigAdd(uintptr_t p, intptr_t o)

@@ -1,5 +1,6 @@
 #include "common.hpp"
 #include "aimcore.hpp"
+#include "SetupBonesReconst.hpp"
 #include "nospread.hpp"
 #include "velocity.hpp"
 #include "WeaponData.hpp"
@@ -154,19 +155,11 @@ bool hitboxShootable(CachedEntity *ent, int index)
     return true;
 }
 
-bool resolveBox(CachedEntity *ent, int hitbox, Box &out)
+static bool boxFromMatrix(const mstudiobbox_t *bbox, const matrix3x4_t &m, Box &out)
 {
     out = Box{};
-    if (!ent || CE_BAD(ent) || hitbox < 0)
+    if (!bbox)
         return false;
-    auto *cached = ent->hitboxes.GetHitbox(hitbox);
-    if (!cached || !cached->bbox)
-        return false;
-    const int bone = cached->bbox->bone;
-    if (bone < 0 || bone >= (int) ent->hitboxes.bones.size())
-        return false;
-
-    const matrix3x4_t &m = ent->hitboxes.bones[bone];
     out.origin.Init(m[0][3], m[1][3], m[2][3]);
     if (!finiteVec(out.origin))
         return false;
@@ -178,17 +171,31 @@ bool resolveBox(CachedEntity *ent, int hitbox, Box &out)
         if (!(len > k_axis_epsilon) || !std::isfinite(len))
             return false;
         out.axis[i] = column / len;
-        const float a = cached->bbox->bbmin[i] * len;
-        const float b = cached->bbox->bbmax[i] * len;
+        const float a = bbox->bbmin[i] * len;
+        const float b = bbox->bbmax[i] * len;
         if (!std::isfinite(a) || !std::isfinite(b))
             return false;
         out.lo[i] = std::min(a, b);
         out.hi[i] = std::max(a, b);
     }
 
-    out.bbox  = cached->bbox;
+    out.bbox  = bbox;
     out.valid = true;
     return true;
+}
+
+bool resolveBox(CachedEntity *ent, int hitbox, Box &out)
+{
+    out = Box{};
+    if (!ent || CE_BAD(ent) || hitbox < 0)
+        return false;
+    auto *cached = ent->hitboxes.GetHitbox(hitbox);
+    if (!cached || !cached->bbox)
+        return false;
+    const int bone = cached->bbox->bone;
+    if (bone < 0 || bone >= (int) ent->hitboxes.bones.size())
+        return false;
+    return boxFromMatrix(cached->bbox, ent->hitboxes.bones[bone], out);
 }
 
 Probe probeBox(const Box &box, const Vector &origin, const Vector &dir)
@@ -355,6 +362,181 @@ Impact firstImpact(CachedEntity *ent, const Vector &origin, const Vector &dir)
     else if (auto *cached = ent->hitboxes.GetHitbox(best.hitbox))
         best.head = cached->bbox && cached->bbox->group == k_hitgroup_head;
     return best;
+}
+
+static_assert(k_pose_boxes >= CACHE_MAX_HITBOXES, "pose boxes must cover every cached hitbox");
+
+static constexpr int k_bone_mask_all              = 0x7FF00;
+static constexpr unsigned char k_specified_bounds = 3;
+static constexpr float k_surround_inset           = 0.25f;
+
+static lazy_netvar nv_surround_type{ "DT_BaseEntity", "m_Collision", "m_nSurroundType" };
+static lazy_netvar nv_surround_mins{ "DT_BaseEntity", "m_Collision", "m_vecSpecifiedSurroundingMins" };
+static lazy_netvar nv_surround_maxs{ "DT_BaseEntity", "m_Collision", "m_vecSpecifiedSurroundingMaxs" };
+
+int samplePoses(CachedEntity *ent, Pose out[k_phase_samples])
+{
+    for (int s = 0; s < k_phase_samples; ++s)
+    {
+        out[s].count = 0;
+        out[s].valid = false;
+    }
+    if (!ent || CE_BAD(ent) || ent->m_Type() != ENTITY_PLAYER || !g_IModelInfo)
+        return 0;
+    IClientEntity *raw   = RAW_ENT(ent);
+    const model_t *model = EntGetModel(raw);
+    studiohdr_t *hdr     = model ? g_IModelInfo->GetStudiomodel(model) : nullptr;
+    if (!hdr || hdr->numbones <= 0 || hdr->numbones > MAXSTUDIOBONES)
+        return 0;
+    const int set_id = CE_INT(ent, netvar.iHitboxSet);
+    if (set_id < 0 || set_id >= hdr->numhitboxsets)
+        return 0;
+    mstudiohitboxset_t *set = hdr->pHitboxSet(set_id);
+    if (!set || set->numhitboxes <= 0)
+        return 0;
+
+    static matrix3x4_t bones[MAXSTUDIOBONES];
+    const int boxes   = std::min(set->numhitboxes, k_pose_boxes);
+    const float time  = hitbox_cache::BoneSetupTime(ent);
+    const float cycle = setupbones_reconst::MainCycle(raw);
+    int built         = 0;
+    for (int s = 0; s < k_phase_samples; ++s)
+    {
+        float sample = cycle + (float) s / (float) k_phase_samples;
+        sample -= std::floor(sample);
+        if (!setupbones_reconst::SetupBonesAtCycle(raw, bones, k_bone_mask_all, time, sample))
+            continue;
+        Pose &pose = out[s];
+        for (int i = 0; i < boxes; ++i)
+        {
+            const mstudiobbox_t *bbox = set->pHitbox(i);
+            if (!bbox || bbox->bone < 0 || bbox->bone >= hdr->numbones || !boxFromMatrix(bbox, bones[bbox->bone], pose.box[i]))
+                pose.box[i].valid = false;
+        }
+        pose.count = boxes;
+        pose.valid = true;
+        ++built;
+    }
+    return built;
+}
+
+static Impact firstImpactMasked(const Pose &pose, int limit, uint64_t solid_mask, uint64_t head_mask, const Vector &origin, const Vector &dir)
+{
+    Impact best;
+    if (!pose.valid)
+        return best;
+    best.enter      = FLT_MAX;
+    const int count = std::min(std::min(pose.count, limit), k_pose_boxes);
+    for (int i = 0; i < count; ++i)
+    {
+        if (!((solid_mask >> i) & 1ULL) || !pose.box[i].valid)
+            continue;
+        const Probe probe = probeBox(pose.box[i], origin, dir);
+        if (!probe.hit || probe.enter >= best.enter)
+            continue;
+        best.hitbox    = i;
+        best.clearance = probe.clearance;
+        best.enter     = probe.enter;
+        best.hit       = true;
+    }
+    if (!best.hit)
+        best.enter = 0.0f;
+    else
+        best.head = (head_mask >> best.hitbox) & 1ULL;
+    return best;
+}
+
+static Coverage coverageMasked(const Pose poses[], int count, int limit, uint64_t solid_mask, uint64_t head_mask, const Vector &origin, const Vector &dir)
+{
+    Coverage out;
+    out.clearance = FLT_MAX;
+    for (int s = 0; s < count; ++s)
+    {
+        if (!poses[s].valid)
+            continue;
+        ++out.total;
+        const Impact impact = firstImpactMasked(poses[s], limit, solid_mask, head_mask, origin, dir);
+        if (!impact.hit || !impact.head)
+            continue;
+        out.enter     = out.covered ? std::min(out.enter, impact.enter) : impact.enter;
+        out.clearance = std::min(out.clearance, impact.clearance);
+        ++out.covered;
+    }
+    if (!out.covered)
+        out.clearance = 0.0f;
+    return out;
+}
+
+Impact firstImpactIn(CachedEntity *ent, const Pose &pose, const Vector &origin, const Vector &dir)
+{
+    const Layout *layout = layoutFor(ent);
+    if (!layout)
+        return Impact{};
+    return firstImpactMasked(pose, layout->count, layout->solid_mask, layout->head_mask, origin, dir);
+}
+
+Coverage headCoverage(CachedEntity *ent, const Pose poses[], int count, const Vector &origin, const Vector &dir)
+{
+    const Layout *layout = layoutFor(ent);
+    if (!layout)
+        return Coverage{};
+    return coverageMasked(poses, count, layout->count, layout->solid_mask, layout->head_mask, origin, dir);
+}
+
+bool surroundBox(CachedEntity *ent, const Vector &origin, Vector &mins, Vector &maxs)
+{
+    if (!ent || CE_BAD(ent) || ent->m_Type() != ENTITY_PLAYER || !finiteVec(origin))
+        return false;
+    if (!nv_surround_type || !nv_surround_mins || !nv_surround_maxs)
+        return false;
+    IClientEntity *raw = RAW_ENT(ent);
+    if (NET_BYTE(raw, nv_surround_type) != k_specified_bounds)
+        return false;
+    const Vector lo = NET_VECTOR(raw, nv_surround_mins);
+    const Vector hi = NET_VECTOR(raw, nv_surround_maxs);
+    if (!finiteVec(lo) || !finiteVec(hi))
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!(hi[i] - lo[i] > 4.0f * k_surround_inset))
+            return false;
+    mins = origin + lo;
+    maxs = origin + hi;
+    return true;
+}
+
+static bool segmentCrossesBox(const Vector &lo, const Vector &hi, const Vector &from, const Vector &dir, float length)
+{
+    if (!finiteVec(from) || !finiteVec(dir) || !(length > 0.0f))
+        return false;
+    float near_t = 0.0f;
+    float far_t  = length;
+    for (int i = 0; i < 3; ++i)
+    {
+        if (std::fabs(dir[i]) < k_axis_epsilon)
+        {
+            if (from[i] < lo[i] || from[i] > hi[i])
+                return false;
+            continue;
+        }
+        float t0 = (lo[i] - from[i]) / dir[i];
+        float t1 = (hi[i] - from[i]) / dir[i];
+        if (t0 > t1)
+            std::swap(t0, t1);
+        near_t = std::max(near_t, t0);
+        far_t  = std::min(far_t, t1);
+        if (near_t > far_t)
+            return false;
+    }
+    return true;
+}
+
+bool crossesSurround(CachedEntity *ent, const Vector &box_origin, const Vector &from, const Vector &dir, float length)
+{
+    Vector lo, hi;
+    if (!surroundBox(ent, box_origin, lo, hi))
+        return true;
+    const Vector inset(k_surround_inset, k_surround_inset, k_surround_inset);
+    return segmentCrossesBox(lo + inset, hi - inset, from, dir, length);
 }
 
 float targetSpeed(CachedEntity *ent)

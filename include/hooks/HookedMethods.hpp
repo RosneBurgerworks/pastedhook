@@ -52,10 +52,13 @@ DECLARE_HOOKED_METHOD(CanPacket, bool, INetChannel *);
 DECLARE_HOOKED_METHOD(Shutdown, void, INetChannel *, const char *);
 DECLARE_HOOKED_METHOD(SendDatagram, int, INetChannel *, bf_write *);
 // ISteamFriends
-extern bool persona_streamer_bypass;
+extern thread_local bool persona_streamer_bypass;
 DECLARE_HOOKED_METHOD(GetFriendPersonaName, const char *, ISteamFriends *, CSteamID);
 // IEngineVGui
 DECLARE_HOOKED_METHOD(Paint, void, IEngineVGui *, PaintMode_t);
+#if ENABLE_TEXTMODE
+DECLARE_HOOKED_METHOD(VGuiSimulate, void, IEngineVGui *);
+#endif
 // IGameEventManager2
 DECLARE_HOOKED_METHOD(FireEvent, bool, IGameEventManager2 *, IGameEvent *, bool);
 DECLARE_HOOKED_METHOD(FireEventClientSide, bool, IGameEventManager2 *, IGameEvent *);

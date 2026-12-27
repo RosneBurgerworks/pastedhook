@@ -102,7 +102,12 @@ static void accumulateLayers(IClientEntity *ent, CStudioHdr *hdr, IBoneSetup &bo
     }
 }
 
-void GetSkeleton(IClientEntity *ent, CStudioHdr *hdr, Vector pos[], Quaternion q[], int bone_mask, float time)
+float MainCycle(IClientEntity *ent)
+{
+    return ent ? finiteOr(NET_FLOAT(ent, netvar.m_flCycle), 0.0f) : 0.0f;
+}
+
+static void buildSkeleton(IClientEntity *ent, CStudioHdr *hdr, Vector pos[], Quaternion q[], int bone_mask, float time, float cycle)
 {
     if (!hdr)
         return;
@@ -113,7 +118,7 @@ void GetSkeleton(IClientEntity *ent, CStudioHdr *hdr, Vector pos[], Quaternion q
 
     const int sequence = NET_INT(ent, netvar.m_nSequence);
     if (sequence >= 0 && sequence < hdr->GetNumSeq())
-        bone_setup.AccumulatePose(pos, q, sequence, finiteOr(NET_FLOAT(ent, netvar.m_flCycle), 0.0f), 1.0f, time, nullptr);
+        bone_setup.AccumulatePose(pos, q, sequence, cycle, 1.0f, time, nullptr);
 
     accumulateLayers(ent, hdr, bone_setup, pos, q, time);
     bone_setup.CalcAutoplaySequences(pos, q, time, nullptr);
@@ -121,7 +126,12 @@ void GetSkeleton(IClientEntity *ent, CStudioHdr *hdr, Vector pos[], Quaternion q
         bone_setup.CalcBoneAdj(pos, q, &NET_FLOAT(ent, netvar.m_flEncodedController));
 }
 
-bool SetupBones(IClientEntity *ent, matrix3x4_t *bone_to_world, int bone_mask, float time)
+void GetSkeleton(IClientEntity *ent, CStudioHdr *hdr, Vector pos[], Quaternion q[], int bone_mask, float time)
+{
+    buildSkeleton(ent, hdr, pos, q, bone_mask, time, MainCycle(ent));
+}
+
+static bool buildBones(IClientEntity *ent, matrix3x4_t *bone_to_world, int bone_mask, float time, const float *cycle)
 {
     if (!ent || !bone_to_world || !g_IModelInfo || !g_IMDLCache)
         return false;
@@ -137,13 +147,29 @@ bool SetupBones(IClientEntity *ent, matrix3x4_t *bone_to_world, int bone_mask, f
 
     Vector pos[MAXSTUDIOBONES];
     Quaternion q[MAXSTUDIOBONES];
-    GetSkeleton(ent, hdr, pos, q, bone_mask, finiteOr(time, g_GlobalVars->curtime));
+    const float main_cycle = cycle && std::isfinite(*cycle) ? *cycle : MainCycle(ent);
+    buildSkeleton(ent, hdr, pos, q, bone_mask, finiteOr(time, g_GlobalVars->curtime), main_cycle);
 
     float scale = netvar.m_flModelScale ? NET_FLOAT(ent, netvar.m_flModelScale) : 1.0f;
     if (!std::isfinite(scale) || scale <= 0.0f)
         scale = 1.0f;
     Studio_BuildMatrices(hdr, playerAngles(ent), playerOrigin(ent), pos, q, -1, scale, bone_to_world, bone_mask);
     return true;
+}
+
+bool SetupBones(IClientEntity *ent, matrix3x4_t *bone_to_world, int bone_mask, float time)
+{
+    return buildBones(ent, bone_to_world, bone_mask, time, nullptr);
+}
+
+bool SetupBonesAtCycle(IClientEntity *ent, matrix3x4_t *bone_to_world, int bone_mask, float time, float cycle)
+{
+    return buildBones(ent, bone_to_world, bone_mask, time, &cycle);
+}
+
+Vector BuildOrigin(IClientEntity *ent)
+{
+    return ent ? playerOrigin(ent) : Vector{};
 }
 
 static InitRoutine init(

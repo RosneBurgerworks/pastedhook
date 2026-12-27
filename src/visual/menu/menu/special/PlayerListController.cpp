@@ -8,6 +8,7 @@
 #include <menu/Message.hpp>
 #include <menu/menu/special/PlayerListController.hpp>
 #include "drawing.hpp"
+#include "StreamerMode.hpp"
 
 /*
   Created on 26.07.18.
@@ -114,18 +115,67 @@ void zerokernel::special::PlayerListController::removePlayer(int id)
 
 void zerokernel::special::PlayerListController::updatePlayerName(int id, const char *name)
 {
-    table.iterateObjects([id, name](BaseMenuObject *a) {
+    table.iterateObjects([this, id, name](BaseMenuObject *a) {
         auto row = dynamic_cast<TRow *>(a);
         // Shouldn't happen
         if (row == nullptr)
             return;
         if ((int) row->kv["player_id"] == id)
         {
-            auto el = dynamic_cast<Text *>(row->getElementById("username"));
-            if (el)
-                el->set(name);
+            row->kv["player_name"] = name;
+            updateIdentity(row, true);
         }
     });
+}
+
+// Rows survive renames, settings changes, and party changes. Recheck before
+// rendering so switching privacy on never waits for a roster rebuild.
+void zerokernel::special::PlayerListController::refreshPrivacy()
+{
+    if (!has_masked_rows && !streamer::enabled())
+        return;
+    has_masked_rows = false;
+    table.iterateObjects([this](BaseMenuObject *object)
+                         {
+                             if (auto *row = dynamic_cast<TRow *>(object))
+                                 updateIdentity(row, false);
+                         });
+}
+
+void zerokernel::special::PlayerListController::updateIdentity(TRow *row, bool force)
+{
+    const int id = static_cast<int>(row->kv["player_id"]);
+    if (!id)
+        return;
+    const unsigned account = static_cast<int>(row->kv["player_steam"]);
+    const auto privacy = streamer::forPlayer(account, id);
+    const bool masked = privacy.alias != nullptr;
+    has_masked_rows |= masked;
+    const std::string label = privacy.nameOr("");
+    if (!force && static_cast<std::string>(row->kv["alias"]) == label && static_cast<int>(row->kv["hide_state"]) == privacy.hide_state)
+        return;
+    row->kv["alias"] = label;
+    row->kv["hide_state"] = int(privacy.hide_state);
+
+    if (auto *username = dynamic_cast<Text *>(row->getElementById("username")); username && username->font)
+        username->set(ShrinkString(masked ? label : static_cast<std::string>(row->kv["player_name"]), username->bb.getParentBox().getContentBox().width, *username->font));
+    if (auto *uid = dynamic_cast<Text *>(row->getElementById("uid")))
+        uid->set(masked ? "-" : std::to_string(id));
+    if (auto *steam = dynamic_cast<Text *>(row->getElementById("steam")))
+    {
+        steam->kv["action"] = masked ? "" : "open_steam";
+        steam->set(masked ? "Hidden" : std::to_string(account));
+    }
+    if (auto *history = dynamic_cast<Text *>(row->getElementById("history")))
+    {
+        history->kv["action"] = masked ? "" : "open_history";
+        history->set(masked ? "-" : (account ? "Check" : "N/A"));
+    }
+    if (auto *state = dynamic_cast<Text *>(row->getElementById("state")))
+    {
+        state->kv["action"] = privacy.hide_state ? "" : "change_state";
+        state->set(privacy.hide_state ? "Hidden" : static_cast<std::string>(state->kv["state"]));
+    }
 }
 
 void zerokernel::special::PlayerListController::updatePlayerLifeState(int id, bool dead)
@@ -202,29 +252,20 @@ void zerokernel::special::PlayerListController::addPlayer(int id, zerokernel::sp
         trow->kv["player_class"] = data.classId;
         trow->kv["player_dead"]  = int(data.dead);
         trow->kv["player_steam"] = int(data.steam);
-        auto uid                 = dynamic_cast<Text *>(trow->getElementById("uid"));
+        trow->kv["player_name"]  = data.name;
         auto steam               = dynamic_cast<Text *>(trow->getElementById("steam"));
-        auto username            = dynamic_cast<Text *>(trow->getElementById("username"));
         auto kick                = dynamic_cast<Text *>(trow->getElementById("kick"));
         auto history             = dynamic_cast<Text *>(trow->getElementById("history"));
         auto state               = dynamic_cast<Text *>(trow->getElementById("state"));
-        if (uid)
-            uid->set(std::to_string(id));
         if (steam)
         {
             steam->kv["steam_id"] = std::to_string(data.steam);
-            steam->kv["action"]   = "open_steam";
             steam->addMessageHandler(*this);
-            steam->set(std::to_string(data.steam));
         }
-        if (username && username->font)
-            username->set(ShrinkString(data.name, username->bb.getParentBox().getContentBox().width, *username->font));
         if (history)
         {
             history->kv["steam_id"] = std::to_string(data.steam);
-            history->kv["action"]   = "open_history";
             history->addMessageHandler(*this);
-            history->set(data.steam ? "Check" : "N/A");
         }
         if (kick)
         {
@@ -237,7 +278,6 @@ void zerokernel::special::PlayerListController::addPlayer(int id, zerokernel::sp
             state->kv["state"]    = data.state;
             state->kv["user_id"]  = id;
             state->kv["steam_id"] = std::to_string(data.steam);
-            state->kv["action"]   = "change_state";
             state->addMessageHandler(*this);
         }
         updateRow(trow);
@@ -291,13 +331,11 @@ void zerokernel::special::PlayerListController::updateRow(zerokernel::TRow *row)
 
     auto el         = dynamic_cast<Text *>(row->getElementById("class"));
     auto alivestate = dynamic_cast<Text *>(row->getElementById("alivestate"));
-    auto state      = dynamic_cast<Text *>(row->getElementById("state"));
     if (el)
     {
         el->set(class_names[classId]);
     }
     if (alivestate)
         alivestate->set(dead ? "Dead" : "Alive");
-    if (state)
-        state->set(static_cast<std::string>(state->kv["state"]));
+    updateIdentity(row, true);
 }

@@ -18,6 +18,7 @@
 
 #include "HookedMethods.hpp"
 #include "nospread.hpp"
+#include "lagcomp.hpp"
 #include "Warp.hpp"
 #include "Tickbase.hpp"
 enum PLAYER_ANIM : int;
@@ -425,15 +426,8 @@ DEFINE_HOOKED_METHOD(CreateMove, bool, void *this_, float input_sample_time, CUs
     }
 
     g_Settings.is_create_move = false;
-    if (nolerp && g_ICvar && cl_interp && cl_interp_ratio)
-    {
-        static const ConVar *pUpdateRate = g_ICvar->FindVar("cl_updaterate");
-        if (pUpdateRate && pUpdateRate->GetFloat() > 0.0f)
-        {
-            float interp = MAX(cl_interp->GetFloat(), cl_interp_ratio->GetFloat() / pUpdateRate->GetFloat());
-            cmd->tick_count += TIME_TO_TICKS(interp);
-        }
-    }
+    if (nolerp)
+        cmd->tick_count += lagcomp::lerpTicks();
     return ret;
 }
 

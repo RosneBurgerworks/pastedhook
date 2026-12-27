@@ -49,7 +49,7 @@
     </Box>
     <Box height="content" width="content" padding="12 6 6 6" name="Privacy" x="430">
         <List width="160">
-            <LabeledObject width="fill" label="Streamer mode" tooltip="Replace player names with a relationship label, so names never reach the screen or a capture. Each level includes the ones before it.">
+            <LabeledObject width="fill" label="Streamer mode" tooltip="Mask names in supported displays and hide their player list IDs and profile links. Each level includes the previous levels. Friends includes Steam friends and tagged friends.">
                 <Select target="name.streamer-mode">
                     <Option name="Off" value="0"/>
                     <Option name="Yourself" value="1"/>
@@ -58,6 +58,14 @@
                     <Option name="Everyone" value="4"/>
                 </Select>
             </LabeledObject>
+            <LabeledObject width="fill" label="Alias style" tooltip="Numbered keeps each person's number for this map. Neutral calls everyone you mask Player and hides their list state. Labels shows the relationship without a number.">
+                <Select target="name.streamer-style" width="76">
+                    <Option name="Numbered" value="0"/>
+                    <Option name="Neutral" value="1"/>
+                    <Option name="Labels" value="2"/>
+                </Select>
+            </LabeledObject>
+            <AutoVariable width="fill" target="name.streamer-hide-chat" label="Hide player chat" tooltip="While streamer mode is on, hide new player chat lines on your HUD. Existing history and system messages can still be visible."/>
         </List>
     </Box>
 </Tab>

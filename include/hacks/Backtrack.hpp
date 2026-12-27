@@ -41,6 +41,7 @@ public:
 };
 
 extern settings::Float latency;
+float getLatency();
 void adjustPing(INetChannel *ch);
 bool backtrackEnabled();
 bool isTickInRange(int tickcount);

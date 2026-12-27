@@ -17,6 +17,7 @@
 #include "votelogger.hpp"
 #include "nospread.hpp"
 #include "discord.hpp"
+#include "StreamerMode.hpp"
 #include <cstring>
 
 static settings::Boolean dispatch_log{ "debug.log-dispatch-user-msg", "false" };
@@ -97,7 +98,8 @@ DEFINE_HOOKED_METHOD(DispatchUserMessage, bool, void *this_, int type, bf_read &
      */
     if (retrun && type != 47 && gitgud.test_and_set(300))
     {
-        PrintChat("\x07%06X%s\x01: %s", 0xe05938, lastname.c_str(), lastfilter.c_str());
+        if (!streamer::hideChat())
+            PrintChat("\x07%06X%s\x01: %s", 0xe05938, streamer::forPlayer(0).nameOr(lastname.c_str()), lastfilter.c_str());
         retrun = false;
     }
     // We should bail out

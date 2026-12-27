@@ -120,7 +120,7 @@ void EntityHitboxCache::UpdateBones()
     *entity_flags |= (1 << 14) | (1 << 15);*/
 }
 
-matrix3x4_t *EntityHitboxCache::GetBones(int numbones)
+float BoneSetupTime(CachedEntity *ent)
 {
     static float bones_setup_time = 0.0f;
     switch (*setupbones_time)
@@ -136,13 +136,19 @@ matrix3x4_t *EntityHitboxCache::GetBones(int numbones)
             bones_setup_time = g_GlobalVars->interval_per_tick * CE_INT(LOCAL_E, netvar.nTickBase);
         break;
     case 3:
-        if (CE_GOOD(parent_ref))
-            bones_setup_time = CE_FLOAT(parent_ref, netvar.m_flSimulationTime);
+        if (CE_GOOD(ent))
+            bones_setup_time = CE_FLOAT(ent, netvar.m_flSimulationTime);
         break;
     default:
         bones_setup_time = g_GlobalVars->curtime;
         break;
     }
+    return bones_setup_time;
+}
+
+matrix3x4_t *EntityHitboxCache::GetBones(int numbones)
+{
+    const float bones_setup_time = BoneSetupTime(parent_ref);
     if (!bones_setup)
     {
         // If numbones is not set, get it from some terrible and unnamed variable

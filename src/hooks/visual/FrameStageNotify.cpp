@@ -358,6 +358,8 @@ DEFINE_HOOKED_METHOD(FrameStageNotify, void, void *this_, ClientFrameStage_t sta
 #endif
     }
     original::FrameStageNotify(this_, stage);
+    if (isHackActive() && !g_Settings.bInvalid && stage == FRAME_NET_UPDATE_END)
+        lagcomp::onNetUpdateEnd();
     if (isHackActive() && !g_Settings.bInvalid && stage == FRAME_RENDER_START)
     {
         hideTaunts();

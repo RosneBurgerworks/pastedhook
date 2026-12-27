@@ -3,20 +3,37 @@
 #include "core/sigs.hpp"
 #include "copypasted/CSignature.h"
 #include "core/sharedobj.hpp"
+#include "config.h"
+#include "nographics.hpp"
 
 #include <cstring>
 #include <dlfcn.h>
 #include <unistd.h>
 
+#if ENABLE_TEXTMODE
+#define CATHOOK_DLOPEN_VISIBILITY "default"
+#else
+#define CATHOOK_DLOPEN_VISIBILITY "hidden"
+#endif
+
 // This is specifically for preload, and removes the source lock from the launcher. The only other way is bytepatching hl2_linux directly...
 typedef void *(*dlopen_t)(const char *__file, int __mode);
-__attribute__((visibility("hidden"))) void *dlopen(const char *__file, int __mode) __THROWNL
+__attribute__((visibility(CATHOOK_DLOPEN_VISIBILITY))) void *dlopen(const char *__file, int __mode) __THROWNL
 {
-    dlopen_t dlopen_fn = (dlopen_t) dlsym(RTLD_NEXT, "dlopen");
+    static const dlopen_t dlopen_fn = (dlopen_t) dlsym(RTLD_NEXT, "dlopen");
 
     auto ret = dlopen_fn(__file, __mode);
     if (!__file)
         return ret;
+
+#if ENABLE_TEXTMODE
+    if (ret && !(__mode & RTLD_NOLOAD))
+    {
+        const char *slash = strrchr(__file, '/');
+        if (!strcmp(slash ? slash + 1 : __file, "client.so"))
+            nographics::OnClientLoaded(ret);
+    }
+#endif
 
     if (!strcmp(__file, "bin/launcher.so"))
     {

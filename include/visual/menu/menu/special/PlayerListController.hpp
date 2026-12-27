@@ -50,6 +50,8 @@ public:
 
     void updatePlayerState(int id, std::string state);
 
+    void refreshPrivacy();
+
     void removePlayer(int id);
 
     /* On leaving the server */
@@ -75,5 +77,9 @@ public:
     open_steam_callback_type cb_open_steam;
     open_history_callback_type cb_open_history;
     change_state_callback_type cb_change_state;
+
+private:
+    void updateIdentity(TRow *row, bool force);
+    bool has_masked_rows{};
 };
 } // namespace zerokernel::special

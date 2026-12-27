@@ -182,6 +182,16 @@ constexpr const char* client_file_system =
   "31 F6 4C 89 EF FF 13 48 83 3D ? ? ? ? 00 48 89 05 ? ? ? ? 0F 85";
 constexpr const char* v_render_view =
   "55 48 89 E5 41 57 41 56 41 55 41 54 45 31 E4 53 48 83 EC 58";
+constexpr const char* engine_frame_limiter_spin =
+  "80 B8 A0 01 00 00 00 74 ? 48 8D 05 ? ? ? ? 66 0F EF C9 48 8B 40 38 F3 0F 10 50 54 0F 2E D1 7A";
+constexpr const char* engine_host_init_gamedll_check =
+  "84 C0 0F 85 ? ? ? ? E8 ? ? ? ? 48 8D 35 ? ? ? ? 48 89 C7 48 8B 00 FF 50 50 85 C0 0F 84 ? ? ? ?";
+constexpr const char* engine_sv_init_send_tables_call =
+  "48 8D 3D ? ? ? ? 48 89 02 31 C0 E8 ? ? ? ? 48 8B 3B 48 8B 07 FF 50 58 48 89 C7 E8 ? ? ? ?";
+constexpr const char* engine_plugin_level_shutdown_tail =
+  "FF 50 40 48 83 C3 01 41 39 5C 24 18 7F ? 48 8D 05 ? ? ? ? 5B 41 5C 5D 48 8B 38 48 8B 07 48 8B 40 38 FF E0";
+constexpr const char* engine_client_get_chapter_name =
+  "48 8D 05 ? ? ? ? 66 0F EF C9 B9 01 00 00 00 0F 28 C1 48 8B 38 48 8B 07 48 8B 80 A8 00 00 00 FF E0";
 constexpr const char* vox_shutdown_bad_vcall =
   "48 8D 3D ? ? ? ? 31 F6 E8 ? ? ? ? E8 ? ? ? ? 48 8B 3D ? ? ? ? 48 85 FF 74 06 48 8B 07 FF 50 08";
 constexpr const char* material_system_swap_buffers =
@@ -195,13 +205,33 @@ constexpr const char* view_render_perform_screen_overlay =
 constexpr const char* play_sequence =
   "48 85 F6 0F 84 ? ? ? ? 55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 83 EC 28";
 constexpr const char* menu_model_anim_events =
-  "55 48 8D 05 ? ? ? ? 48 89 E5 41 56 41 55 41 54 53 48 89 FB 48 89 07 8B 87 50 0C 00 00";
+  "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 83 EC ? 85 D2 F3 0F 11 45 ? 78 ? 49 89 FC 48 89 F7 41 89 D7 49 89 F5 41 89 CE 4C 89 C3 E8 ? ? ? ? 41 39 C7 7C ?";
 constexpr const char* menu_model_update =
-  "55 48 89 E5 41 56 41 55 41 54 49 89 FC 53 4C 63 B7 50 0C 00 00";
+  "55 48 89 E5 41 57 41 56 41 55 41 54 49 89 FC 53 48 83 EC ? E8 ? ? ? ? 4D 8B B4 24 ? ? ? ? 4D 85 F6 0F 84 ? ? ? ? 4C 89 F7 E8 ? ? ? ? 85 C0 0F 8E";
+constexpr const char* menu_model_bodygroups =
+  "55 48 89 E5 41 57 41 56 49 89 F6 41 55 41 54 49 89 FC 53 48 83 EC 28 48 8D 05 ? ? ? ? 48 8B 38 48 8B 07 48 89 7D B8 FF 90 C8 00 00 00";
 constexpr const char* menu_model_apply_sequence =
   "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 83 EC 28 48 8D 05 ? ? ? ? 48 89 75 C0";
 constexpr const char* menu_item_model_set =
   "55 48 89 E5 41 57 41 56 41 55 41 54 49 89 F4 53 48 89 FB 48 83 EC 78 C7 87 04 0F 00 00 00 00 00 00";
+constexpr const char* mdl_panel_on_tick =
+  "55 48 89 E5 53 48 89 FB 48 83 EC 08 E8 ? ? ? ? 48 8D BB B8 05 00 00 E8 ? ? ? ? 66 83 F8 FF 75";
+constexpr const char* model_panel_on_tick =
+  "55 48 89 E5 53 48 89 FB 48 83 EC 08 83 BF 78 0E 00 00 FF 75 ? 48 89 DF 48 8B 5D F8 C9 E9";
+constexpr const char* particle_system_client_think =
+  "80 BF ? ? ? ? 00 75 01 C3 55 48 89 E5 41 57 41 56 49 89 FE 41 55 41 54 53 48 83 EC ? 8B BF ? ? ? ? E8 ? ? ? ? 48 85 C0 49 89 C4";
+constexpr const char* particle_config_read =
+  "55 48 89 E5 41 57 41 56 41 55 41 89 D5 41 54 53 48 89 F3 48 81 EC ? ? ? ? 80 3E 21";
+constexpr const char* particle_system_mgr_precache =
+  "55 48 89 E5 53 48 89 F3 48 83 EC 08 80 3E 00 75 ? 48 8B 5D F8 C9 C3 0F 1F 40 00 48 8B BF ? ? ? ? E8 ? ? ? ? 48 85 C0 74 ? F6 80 ? ? ? ? 01 75 ?";
+constexpr const char* update_id_target =
+  "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 89 FB 48 81 EC ? ? ? ? E8 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 89";
+constexpr const char* tf_player_fire_bullet =
+  "55 48 89 E5 41 57 41 56 49 89 D6 41 55 41 89 CD 41 54 49 89 FC 53 48 89 F3 48 81 EC ? ? ? ? F3 0F 10 42";
+constexpr const char* break_model_create_single =
+  "55 48 89 E5 41 57 41 56 41 55 41 54 49 89 F4 53 48 83 EC 38 48 8B 05 ? ? ? ? 48 89 4D ? 4C 89 4D ? 8B 70 ? 39 35";
+constexpr const char* proto_definition_parse =
+  "55 48 89 E5 41 57 41 56 49 89 F6 41 55 45 31 ED 41 54 53 48 89 FB 48 83 EC 38 4C 8B 3D ? ? ? ? 48 89 55 ? 48 C7 45 ? 00 00 00 00";
 constexpr const char* html_createbrowser_gate =
   "C7 83 38 07 00 00 00 00 00 00 4C 89 EF E8 ? ? ? ? 48 8B BB 10 07 00 00 48 85 FF";
 constexpr const char* particle_system_precache =

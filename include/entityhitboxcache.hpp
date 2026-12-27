@@ -20,6 +20,8 @@ constexpr int CACHE_MAX_HITBOXES = 64;
 namespace hitbox_cache
 {
 
+float BoneSetupTime(CachedEntity *ent);
+
 struct CachedHitbox
 {
     Vector min;

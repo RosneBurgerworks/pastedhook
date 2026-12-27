@@ -2,6 +2,7 @@
  *  Credits to UNKN0WN
  */
 #include "common.hpp"
+#include "StreamerMode.hpp"
 #include "DetourHook.hpp"
 #include "PlayerTools.hpp"
 #include <boost/algorithm/string.hpp>
@@ -108,7 +109,7 @@ void DrawText_hook(int *_this, int x, int y, vgui::HFont hFont, Color clr, const
                 if (player_color != colors::empty)
                     draw_clr.SetColor(player_color.r * 255, player_color.g * 255, player_color.b * 255, 255);
 
-                std::wstring wide = converter.from_bytes(player.name);
+                std::wstring wide = converter.from_bytes(streamer::displayName(player));
                 g_ISurface->DrawSetTextPos(x, y);
                 original(_this, x, y, hFont, draw_clr, wide.c_str());
 

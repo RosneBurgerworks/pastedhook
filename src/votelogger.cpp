@@ -10,6 +10,7 @@
 #include <settings/Bool.hpp>
 #include "CatBot.hpp"
 #include "votelogger.hpp"
+#include "StreamerMode.hpp"
 
 static settings::Boolean vote_kicky{ "votelogger.autovote.yes", "false" };
 static settings::Boolean vote_kickn{ "votelogger.autovote.no", "false" };
@@ -142,7 +143,7 @@ void dispatchUserMessage(bf_read &buffer, int type)
         }
 #if ENABLE_VISUALS
         if (chat)
-            PrintChat("Votekick called: \x07%06X%s\x01 => \x07%06X%s\x01 (%s)", colors::chat::team(g_pPlayerResource->getTeam(caller)), info2.name, colors::chat::team(g_pPlayerResource->getTeam(target)), info.name, reason);
+            PrintChat("Votekick called: \x07%06X%s\x01 => \x07%06X%s\x01 (%s)", colors::chat::team(g_pPlayerResource->getTeam(caller)), streamer::displayName(info2), colors::chat::team(g_pPlayerResource->getTeam(target)), streamer::displayName(info), reason);
 #endif
         break;
     }
@@ -244,7 +245,14 @@ public:
             }
 #if ENABLE_VISUALS
             if (chat)
-                PrintChat("\x07%06X%s\x01 [U:1:%u] %s", colors::chat::team(g_pPlayerResource->getTeam(eid)), info.name, info.friendsID, vote_option ? "F2" : "F1");
+            {
+                const auto privacy = streamer::forPlayer(info.friendsID, info.userID);
+                const auto color = colors::chat::team(g_pPlayerResource->getTeam(eid));
+                if (privacy.alias)
+                    PrintChat("\x07%06X%s\x01 %s", color, privacy.alias, vote_option ? "F2" : "F1");
+                else
+                    PrintChat("\x07%06X%s\x01 [U:1:%u] %s", color, info.name, info.friendsID, vote_option ? "F2" : "F1");
+            }
 #endif
         }
     }

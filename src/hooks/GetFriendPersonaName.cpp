@@ -6,8 +6,7 @@
 #include <settings/String.hpp>
 #include "HookedMethods.hpp"
 #include "PlayerTools.hpp"
-#include "playerlist.hpp"
-#include "reclasses/CTFPartyClient.hpp"
+#include "StreamerMode.hpp"
 
 static settings::String ipc_name{ "name.ipc", "" };
 settings::String force_name{ "name.custom", "" };
@@ -15,57 +14,6 @@ std::string name_forced = "";
 static settings::Int namesteal{ "name.namesteal", "0" };
 static settings::Boolean namesteal_reconnect("name.namesteal.reconnect", "true");
 static settings::Boolean glitchy_newlines("name.namesteal.use-newlines", "false");
-static settings::Int streamer_mode{ "name.streamer-mode", "0" };
-
-namespace
-{
-constexpr int kStreamerOff     = 0;
-constexpr int kStreamerLocal   = 1;
-constexpr int kStreamerFriends = 2;
-constexpr int kStreamerParty   = 3;
-constexpr int kStreamerAll     = 4;
-
-// GetPartySteamIDs walks every member through a resolved function pointer, and a
-// persona lookup can happen many times a frame, so the answer is cached.
-bool isPartyMember(unsigned account_id)
-{
-    static std::vector<unsigned> members;
-    static Timer refresh{};
-    if (refresh.test_and_set(1000))
-    {
-        auto *party = re::CTFPartyClient::GTFPartyClient();
-        members     = party ? party->GetPartySteamIDs() : std::vector<unsigned>{};
-    }
-    return std::find(members.begin(), members.end(), account_id) != members.end();
-}
-
-// Deliberately does not use playerlist::AccessData: that inserts a record for
-// any id it has not seen, and this runs for every name the game asks about.
-bool isTaggedFriend(unsigned account_id)
-{
-    const auto it = playerlist::data.find(account_id);
-    return it != playerlist::data.end() && it->second.state == playerlist::k_EState::FRIEND;
-}
-} // namespace
-
-// Empty means "leave the real name alone".
-static std::string StreamerName(CSteamID steam_id)
-{
-    if (*streamer_mode <= kStreamerOff)
-        return std::string();
-
-    const unsigned account_id = steam_id.GetAccountID();
-    if (!account_id)
-        return std::string();
-
-    if (g_ISteamUser && account_id == g_ISteamUser->GetSteamID().GetAccountID())
-        return *streamer_mode >= kStreamerLocal ? "Local" : std::string();
-    if (isTaggedFriend(account_id))
-        return *streamer_mode >= kStreamerFriends ? "Friend" : std::string();
-    if (isPartyMember(account_id))
-        return *streamer_mode >= kStreamerParty ? "Party" : std::string();
-    return *streamer_mode >= kStreamerAll ? "Player" : std::string();
-}
 
 static std::string stolen_name;
 static unsigned stolen_target;
@@ -218,19 +166,25 @@ std::string GetNamestealName(CSteamID steam_id)
 
 namespace hooked_methods
 {
-bool persona_streamer_bypass = false;
-std::string GetFriendPersonaName_name;
+// The internal IPC lookup must not temporarily unmask other threads' UI.
+thread_local bool persona_streamer_bypass = false;
 DEFINE_HOOKED_METHOD(GetFriendPersonaName, const char *, ISteamFriends *this_, CSteamID steam_id)
 {
     if (!isHackActive())
-        GetFriendPersonaName_name = "";
-    else
+        return original::GetFriendPersonaName(this_, steam_id);
+    if (!persona_streamer_bypass)
     {
-        GetFriendPersonaName_name = GetNamestealName(steam_id);
-        if (GetFriendPersonaName_name.empty() && !persona_streamer_bypass)
-            GetFriendPersonaName_name = StreamerName(steam_id);
+        if (const auto privacy = streamer::forPlayer(steam_id.GetAccountID()); privacy.alias)
+            return privacy.alias;
     }
-    return (!GetFriendPersonaName_name.empty() ? GetFriendPersonaName_name.c_str() : original::GetFriendPersonaName(this_, steam_id));
+    if (g_ISteamUser)
+    {
+        static thread_local std::string name;
+        name = GetNamestealName(steam_id);
+        if (!name.empty())
+            return name.c_str();
+    }
+    return original::GetFriendPersonaName(this_, steam_id);
 }
 
 std::string netvar_name;

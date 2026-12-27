@@ -1,5 +1,6 @@
 #include "HookedMethods.hpp"
 #include "MiscTemporary.hpp"
+#include "StreamerMode.hpp"
 #include <cstdio>
 
 namespace hooked_methods
@@ -90,12 +91,25 @@ DEFINE_HOOKED_METHOD(ChatPrintf, void, CHudBaseChat *_this, int player_idx, int 
             }
         }
     }
-    if (*clean_chat && isHackActive())
+    const bool player_line = player_idx > 0 && streamer::enabled();
+    if ((*clean_chat || player_line) && isHackActive())
     {
+        if (player_line && streamer::hideChat())
+            return;
         std::string result = buf.get();
-
-        ReplaceString(result, "\n", "");
-        ReplaceString(result, "\r", "");
+        if (player_line)
+        {
+            player_info_s info{};
+            if (g_IEngine && player_idx <= g_IEngine->GetMaxClients() && GetPlayerInfo(player_idx, &info))
+                streamer::forPlayer(info.friendsID, info.userID).maskSender(result, info.name);
+            else
+                streamer::forPlayer(0).maskSender(result, {});
+        }
+        if (*clean_chat)
+        {
+            ReplaceString(result, "\n", "");
+            ReplaceString(result, "\r", "");
+        }
         return original::ChatPrintf(_this, player_idx, iFilter, "%s", result.c_str());
     }
     return original::ChatPrintf(_this, player_idx, iFilter, "%s", buf.get());

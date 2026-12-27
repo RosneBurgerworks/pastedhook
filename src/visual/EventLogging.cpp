@@ -5,6 +5,7 @@
 #include <EventLogging.hpp>
 #include <settings/Bool.hpp>
 #include <helpers.hpp>
+#include "StreamerMode.hpp"
 #if ENABLE_VISUALS
 #include <colors.hpp>
 #include <init.hpp>
@@ -26,9 +27,36 @@ static settings::Boolean event_vote{ "chat.log-events.vote", "false" };
 static settings::Boolean debug_events{ "debug.log-events", "false" };
 static settings::String debug_name{ "debug.log-events.name", "" };
 
+// Join and disconnect events may arrive outside the lifetime of the player
+// entity. Resolve their account from the event before trying the live roster.
+static streamer::mask eventMask(KeyValues *kv)
+{
+    if (!streamer::enabled())
+        return {};
+    const int uid = kv->GetInt("userid");
+    unsigned account = ParseSteamAccountId(kv->GetString("networkid"));
+    if (!account && uid > 0 && g_IEngine)
+    {
+        const int idx = GetPlayerForUserID(uid);
+        player_info_s info{};
+        if (idx > 0 && GetPlayerInfo(idx, &info) && info.userID == uid)
+            account = info.friendsID;
+    }
+    return streamer::forPlayer(account, uid);
+}
+
+static void printConnection(KeyValues *kv, unsigned color, const char *action)
+{
+    const auto privacy = eventMask(kv);
+    if (privacy.alias)
+        PrintChat("\x07%06X%s\x01 %s", color, privacy.alias, action);
+    else
+        PrintChat("\x07%06X%s\x01 \x07%06X%s\x01 %s", color, kv->GetString("name"), 0x914e65, kv->GetString("networkid"), action);
+}
+
 static void handlePlayerConnectClient(KeyValues *kv)
 {
-    PrintChat("\x07%06X%s\x01 \x07%06X%s\x01 joining", 0xa06ba0, kv->GetString("name"), 0x914e65, kv->GetString("networkid"));
+    printConnection(kv, 0xa06ba0, "joining");
 }
 
 static void handlePlayerActivate(KeyValues *kv)
@@ -37,7 +65,7 @@ static void handlePlayerActivate(KeyValues *kv)
     int entity = GetPlayerForUserID(uid);
     player_info_s info{};
     if (GetPlayerInfo(entity, &info))
-        PrintChat("\x07%06X%s\x01 connected", 0xa06ba0, info.name);
+        PrintChat("\x07%06X%s\x01 connected", 0xa06ba0, streamer::displayName(info));
 }
 
 static void handlePlayerDisconnect(KeyValues *kv)
@@ -45,7 +73,7 @@ static void handlePlayerDisconnect(KeyValues *kv)
     CachedEntity *player = ENTITY(GetPlayerForUserID(kv->GetInt("userid")));
     if (player == nullptr || RAW_ENT(player) == nullptr)
         return;
-    PrintChat("\x07%06X%s\x01 \x07%06X%s\x01 disconnected", colors::chat::team(player->m_iTeam()), kv->GetString("name"), 0x914e65, kv->GetString("networkid"));
+    printConnection(kv, colors::chat::team(player->m_iTeam()), "disconnected");
 }
 
 static void handlePlayerTeam(KeyValues *kv)
@@ -59,7 +87,7 @@ static void handlePlayerTeam(KeyValues *kv)
     const char *nteam_s = teamname(nteam);
     PrintChat("\x07%06X%s\x01 changed team (\x07%06X%s\x01 -> "
               "\x07%06X%s\x01)",
-              0xa06ba0, kv->GetString("name"), colors::chat::team(oteam), oteam_s, colors::chat::team(nteam), nteam_s);
+              0xa06ba0, eventMask(kv).nameOr(kv->GetString("name")), colors::chat::team(oteam), oteam_s, colors::chat::team(nteam), nteam_s);
 }
 
 static void handlePlayerHurt(KeyValues *kv)
@@ -77,7 +105,7 @@ static void handlePlayerHurt(KeyValues *kv)
     if (vic == nullptr || att == nullptr || RAW_ENT(vic) == nullptr || RAW_ENT(att) == nullptr)
         return;
 
-    PrintChat("\x07%06X%s\x01 hurt \x07%06X%s\x01 down to \x07%06X%d\x01hp", colors::chat::team(att->m_iTeam()), kinfo.name, colors::chat::team(vic->m_iTeam()), vinfo.name, 0x2aaf18, health);
+    PrintChat("\x07%06X%s\x01 hurt \x07%06X%s\x01 down to \x07%06X%d\x01hp", colors::chat::team(att->m_iTeam()), streamer::displayName(kinfo), colors::chat::team(vic->m_iTeam()), streamer::displayName(vinfo), 0x2aaf18, health);
 }
 
 static void handlePlayerDeath(KeyValues *kv)
@@ -94,7 +122,7 @@ static void handlePlayerDeath(KeyValues *kv)
     if (vic == nullptr || att == nullptr || RAW_ENT(vic) == nullptr || RAW_ENT(att) == nullptr)
         return;
 
-    PrintChat("\x07%06X%s\x01 killed \x07%06X%s\x01", colors::chat::team(att->m_iTeam()), kinfo.name, colors::chat::team(vic->m_iTeam()), vinfo.name);
+    PrintChat("\x07%06X%s\x01 killed \x07%06X%s\x01", colors::chat::team(att->m_iTeam()), streamer::displayName(kinfo), colors::chat::team(vic->m_iTeam()), streamer::displayName(vinfo));
 }
 
 static void handlePlayerSpawn(KeyValues *kv)
@@ -106,7 +134,7 @@ static void handlePlayerSpawn(KeyValues *kv)
     CachedEntity *player = ENTITY(GetPlayerForUserID(id));
     if (player == nullptr || RAW_ENT(player) == nullptr)
         return;
-    PrintChat("\x07%06X%s\x01 (re)spawned", colors::chat::team(player->m_iTeam()), info.name);
+    PrintChat("\x07%06X%s\x01 (re)spawned", colors::chat::team(player->m_iTeam()), streamer::displayName(info));
 }
 
 static void handlePlayerChangeClass(KeyValues *kv)
@@ -120,7 +148,7 @@ static void handlePlayerChangeClass(KeyValues *kv)
     CachedEntity *player = ENTITY(GetPlayerForUserID(id));
     if (player == nullptr || RAW_ENT(player) == nullptr)
         return;
-    PrintChat("\x07%06X%s\x01 changed to \x07%06X%s\x01", colors::chat::team(player->m_iTeam()), info.name, 0xa06ba0, classname(kv->GetInt("class")));
+    PrintChat("\x07%06X%s\x01 changed to \x07%06X%s\x01", colors::chat::team(player->m_iTeam()), streamer::displayName(info), 0xa06ba0, classname(kv->GetInt("class")));
 }
 
 static void handleVoteCast(KeyValues *kv)
@@ -131,7 +159,7 @@ static void handleVoteCast(KeyValues *kv)
     player_info_s info{};
     const char *team_s = teamname(team);
     if (GetPlayerInfo(idx, &info))
-        PrintChat("\x07%06X%s\x01 Voted \x07%06X%d\x01 on team \x07%06X%s\x01", colors::chat::team(team), info.name, colors::chat::team(team), vote_option, colors::chat::team(team), team_s);
+        PrintChat("\x07%06X%s\x01 Voted \x07%06X%d\x01 on team \x07%06X%s\x01", colors::chat::team(team), streamer::displayName(info), colors::chat::team(team), vote_option, colors::chat::team(team), team_s);
 }
 std::vector<KeyValues *> Iterate(KeyValues *event, int depth)
 {
